@@ -8,7 +8,7 @@
 - **Videos in search as videos.** The Videos filter of the search results shows wide video cards, as the rest of the app does, instead of a song list; their "Show More" is the same pill as under every other grid (as are "Show All" under song lists and the one in Listening summary, which were plain links).
 - **A top result in its own colours.** The Top result card glows in the colours of its own cover (the cover, blurred, spread across the card) instead of the accent colour, and fits its kind: an artist's photo is round with their subscribers beside it, an album shows its own kind (Single, EP) with its artist and year, a song its artist and length.
 
-- For contributors: making the release's disk image tries again when the build machine finds the disk busy, and a step that hangs stops after 20 minutes.
+- For contributors: making the release's disk image tries again when the build machine finds the disk busy, and a step that hangs stops after 20 minutes. When the same commit is pushed to two branches at once, the later build waits for the earlier one instead of both waiting for each other.
 
 ## 3.4.1 — 2026-11-30
 

@@ -42,7 +42,9 @@ jobs:
               echo "Bu commit başka bir dalda zaten derlenip test edildi; Mac işi atlanıyor."
               echo "built=true" >> "$GITHUB_OUTPUT"; exit 0
             fi
-            if echo "$others" | jq -e 'any(.[]; .status != "completed")' > /dev/null; then
+            # Only the run that started later waits; the earlier one builds at once (both
+            # waiting for each other held a release's pushes up for 40 minutes).
+            if echo "$others" | jq -e --argjson me "$RUN_ID" 'any(.[]; .id < $me and .status != "completed")' > /dev/null; then
               echo "Aynı commit başka bir dalda derleniyor; sonucu bekleniyor ($i)…"
               sleep 30; continue
             fi

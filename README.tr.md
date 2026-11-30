@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img alt="Sürüm 3.4.0" src="https://img.shields.io/badge/s%C3%BCr%C3%BCm-3.4.0-ff2d55">
+  <img alt="Sürüm 3.4.1" src="https://img.shields.io/badge/s%C3%BCr%C3%BCm-3.4.1-ff2d55">
   <img alt="macOS 14+" src="https://img.shields.io/badge/macOS-14%2B-000000?logo=apple">
   <img alt="Swift 5.9" src="https://img.shields.io/badge/Swift-5.9-F05138?logo=swift&logoColor=white">
   <img alt="MIT Lisansı" src="https://img.shields.io/badge/lisans-MIT-3c8dbc">
@@ -99,6 +99,7 @@ Ana sayfa YouTube Music'in akışı değildir. Her açtığında Mac'inde yenide
 
 ## Yenilikler
 
+- **3.4.1 — Kendi sıran ve set listeleri:** her şeye sağ tıklayıp sıradaki olarak çalabilir, sıraya ekleyebilir ya da sırayı boşaltabilirsin; uzun DJ setlerinin listesi yan panelde görünür — YouTube bölümlerinden, açıklamadan ya da yorumlardan — o an çalan şarkı vurgulanır, bir tıkla istediğin şarkıya geçilir.
 - **3.4 — Yeni sanatçı sayfaları ve kapaklı Ruh Hali ve Türler:** bannerı sayfaya yumuşakça karışan, sanatçının yuvarlak fotoğrafını adının yanında gösteren sanatçı sayfaları; albüm ve çalma listelerinde Dinlenme sütunu; her ruh hali ve tür, kendi renginde, bölgendeki en üst listelerinin kapaklarını taşıyan bir kart; kapağın rengi karta yayılır, üzerine gelince kapaklar deste gibi açılır; albümler, çalma listeleri ve podcast'ler kendi sayfalarından kitaplığa eklenir; her YouTube Music ya da YouTube bağlantısı arama alanından açılır.
 - **3.3 — Ekranı dolduran ızgaralar:** her yerde tek kart ızgarası, videolar gerçek boyutlarında; az içerikli sanatçı sayfaları satırlarını ekranı dolduracak şekilde açar, "Daha Fazla Göster" kalanını ikişer satır getirir; on dakikada bir değişen karşılama cümleleri; daha az saydam çalar çubuğu; Türkçe ve İngilizce artık karışmıyor.
 - **3.2 — Disk görüntüsü ve yeni Kitaplık:** YT-Music.dmg'den uygulamayı sürükleyerek kurulum, Terminal gerekmez; çipler, kutucuk ya da liste görünümü ve üç sıralamayla, takip ettiğin bütün sanatçılar, albümler ve çalma listeleriyle yeni Kitaplık, ••• menüsünden kitaplıktan kaldırma; sanatçı sayfalarında şarkı süreleri ve çıkış yılları. 3.2.1, "Senin için seçildi"yi kaydırarak gezilen geniş kartlara çevirir ve bildirimleri yeniden eskiye sıralar.
