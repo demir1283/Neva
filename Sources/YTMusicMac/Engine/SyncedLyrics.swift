@@ -19,12 +19,19 @@ struct Setlist: Decodable {
     let source: String?
     /// What was looked at, for the log ("bölüm 0/0, açıklama 812 harf, 2 sayfada 40 yorum").
     let why: String?
+    /// The list's own page, where it came from elsewhere (1001Tracklists).
+    var link: String? = nil
+
+    /// Whether the list says where any song starts (a list only numbered has -1 times; on
+    /// 1001Tracklists some songs may have no time yet).
+    var timed: Bool { entries.contains { $0.t >= 0 } }
 
     /// Where it came from, said under the list.
     var sourceLabel: String? {
         switch source {
         case "chapters"?: return M.t("YouTube bölümleri", "YouTube chapters")
         case "description"?: return M.t("Videonun açıklamasından", "From the video's description")
+        case "1001tracklists"?: return M.t("1001Tracklists'ten", "From 1001Tracklists")
         case let s? where s.hasPrefix("comment:"):
             let who = String(s.dropFirst("comment:".count))
             return who.isEmpty ? M.t("Bir yorumdan", "From a comment") : M.t("\(who) yorumundan", "From \(who)'s comment")

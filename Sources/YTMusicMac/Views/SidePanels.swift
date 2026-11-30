@@ -67,6 +67,8 @@ final class LyricsCenter {
     /// A long set's songs (from its chapters, description or comments), shown like lyrics.
     private(set) var setlist: [SetlistEntry] = []
     private(set) var setlistSource: String? = nil
+    /// The list's page elsewhere (1001Tracklists), opened from the line under the list.
+    private(set) var setlistLink: URL? = nil
     var hasSetlist: Bool { !setlist.isEmpty }
 
     func available(for id: String?) -> Bool {
@@ -85,6 +87,7 @@ final class LyricsCenter {
         plain = []
         setlist = []
         setlistSource = nil
+        setlistLink = nil
         state = .loading
         let e = YTMusic.shared
         // Wait for the real duration (it can be 0 for a moment after a track starts).
@@ -102,6 +105,7 @@ final class LyricsCenter {
             if let list = await e.tracklist(videoId: t.videoId, duration: cur.duration), list.entries.count >= 3 {
                 guard !Task.isCancelled, videoId == t.videoId else { return }
                 setlist = list.entries
+                setlistLink = list.link.flatMap(URL.init(string:))
                 setlistSource = list.sourceLabel
                 state = .available
                 return
@@ -140,15 +144,21 @@ struct LyricsFlow: View {
         let e = app.engine
         let center = LyricsCenter.shared
         Group {
-            if center.videoId == videoId, center.hasSetlist {
+            if center.videoId == videoId, center.hasSetlist, center.setlist.allSatisfy({ $0.t < 0 }) {
+                // Only the order is known: the list as it is, nothing to follow or jump to.
+                SetlistLines(entries: center.setlist, current: -1, source: center.setlistSource,
+                             link: center.setlistLink, fontSize: fontSize) { _ in }
+                    .equatable()
+            } else if center.videoId == videoId, center.hasSetlist {
                 let ticking = e.isPlaying && !e.isLoading && AppActivity.shared.isVisible
                 // Wakes when the next song of the set begins.
                 TimelineView(PlaybackSchedule(position: e.position, date: e.positionDate, running: ticking,
-                                              marks: center.setlist.map { $0.t - 0.25 })) { ctx in
+                                              marks: center.setlist.filter { $0.t >= 0 }.map { $0.t - 0.25 })) { ctx in
                     let pos = e.position(at: ctx.date) + 0.25
-                    let current = (center.setlist.lastIndex { $0.t <= pos }) ?? -1
+                    // Songs without a time are passed over: the one before keeps the light.
+                    let current = (center.setlist.lastIndex { $0.t >= 0 && $0.t <= pos }) ?? -1
                     SetlistLines(entries: center.setlist, current: current, source: center.setlistSource,
-                                 fontSize: fontSize) { t in e.seek(to: t) }
+                                 link: center.setlistLink, fontSize: fontSize) { t in e.seek(to: t) }
                         .equatable()
                 }
             } else if center.videoId == videoId, !center.synced.isEmpty {
@@ -238,11 +248,13 @@ private struct SyncedLyricsLines: View, Equatable {
 private struct SetlistLines: View, Equatable {
     nonisolated static func == (a: SetlistLines, b: SetlistLines) -> Bool {
         a.current == b.current && a.fontSize == b.fontSize && a.entries == b.entries && a.source == b.source
+            && a.link == b.link
     }
 
     let entries: [SetlistEntry]
     let current: Int
     let source: String?
+    var link: URL? = nil
     let fontSize: CGFloat
     let seek: (Double) -> Void
 
@@ -254,6 +266,8 @@ private struct SetlistLines: View, Equatable {
 
     var body: some View {
         let size = (fontSize * 0.78).rounded()
+        // Times known for some songs at least: a song without one is shown with a dash.
+        let anyTimed = entries.contains { $0.t >= 0 }
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: size * 0.75) {
@@ -266,28 +280,44 @@ private struct SetlistLines: View, Equatable {
                     .font(.system(size: 12, weight: .bold))
                     .padding(.top, 8)
                     ForEach(Array(entries.enumerated()), id: \.offset) { i, e in
+                        let timed = e.t >= 0
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            Text(Self.time(e.t))
+                            // Without a time: the song's place in the set.
+                            Text(timed ? Self.time(e.t) : (anyTimed ? "–" : String(format: "%02d", i + 1)))
                                 .font(.system(size: size * 0.9, weight: .bold).monospacedDigit())
                                 .foregroundStyle(i == current ? Color.brand : Color.secondary)
-                                .frame(minWidth: size * 3.3, alignment: .leading)
+                                .frame(minWidth: anyTimed ? size * 3.3 : size * 1.6, alignment: .leading)
                             Text(e.title)
                                 .font(.system(size: size, weight: .bold))
-                                .foregroundStyle(.primary.opacity(i == current ? 1 : (i < current ? 0.32 : 0.45)))
+                                .foregroundStyle(.primary.opacity(i == current ? 1 : (!anyTimed ? 0.7 : (i < current ? 0.32 : 0.45))))
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                        .scaleEffect(i == current ? 1.0 : 0.97, anchor: .leading)
+                        .scaleEffect(i == current || !anyTimed ? 1.0 : 0.97, anchor: .leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
-                        .onTapGesture { seek(e.t) }
-                        .help(M.t("\(Self.time(e.t)) anına git", "Go to \(Self.time(e.t))"))
+                        .onTapGesture { if timed { seek(e.t) } }
+                        .help(timed ? M.t("\(Self.time(e.t)) anına git", "Go to \(Self.time(e.t))") : "")
                         .id(i)
                     }
                     if let source {
-                        Text(source)
+                        if let link {
+                            // A list from another site: its page, one click away.
+                            Link(destination: link) {
+                                HStack(spacing: 4) {
+                                    Text(source)
+                                    Image(systemName: "arrow.up.right").font(.system(size: 9, weight: .bold))
+                                }
+                            }
                             .font(.system(size: 11))
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(.secondary)
+                            .help(M.t("Listenin sayfasını aç", "Open the list's page"))
                             .padding(.top, 4)
+                        } else {
+                            Text(source)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.tertiary)
+                                .padding(.top, 4)
+                        }
                     }
                     Color.clear.frame(height: 140)
                 }

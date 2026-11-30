@@ -192,20 +192,25 @@ struct SearchView: View {
 
     @ViewBuilder
     private var filteredList: some View {
-        let tracks = chipItems.contains { $0.isTrack }
-        if tracks {
+        // Videos as everywhere else in the app: wide 16:9 cards, not rows of a song list.
+        let videos = Kind.of(chip?.title ?? "") == .videos
+        let tracks = !videos && chipItems.contains { $0.isTrack }
+        if videos {
+            CardGrid(items: chipItems.map(\.asWide))
+        } else if tracks {
             TrackList(items: chipItems, numbered: false, showArtwork: true, showAlbum: true,
                       onReachEnd: { loadMoreFiltered() })
                 .padding(.horizontal, d.pad)
         } else {
             CardGrid(items: chipItems)
         }
-        if loadingMore {
+        if chipToken != nil && !tracks {
+            // The app's own "Daha Fazla Göster" pill, as under every other grid.
+            MoreButton(expand: true, loading: loadingMore) { loadMoreFiltered() }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.horizontal, d.pad)
+        } else if loadingMore {
             ProgressView().controlSize(.small).frame(maxWidth: .infinity)
-        } else if chipToken != nil && !tracks {
-            Button(M.t("Daha Fazla Göster", "Show More")) { loadMoreFiltered() }
-                .buttonStyle(.link)
-                .frame(maxWidth: .infinity)
         }
     }
 
@@ -481,10 +486,14 @@ struct TopResultCard: View {
     var body: some View {
         let cover = d.v(92, 112)
         VStack(alignment: .leading, spacing: d.v(12, 16)) {
-            Artwork(url: item.thumbnail, cornerRadius: 8,
+            // An artist's photo is round, everything else's cover square.
+            Artwork(url: item.thumbnail, cornerRadius: item.isArtist ? cover / 2 : 8,
                     placeholder: item.isArtist ? "person.fill" : "music.note")
                 .frame(width: cover, height: cover)
-                .cardShadow(cornerRadius: 8, opacity: 0.2, radius: 6, y: 3)
+                .clipShape(RoundedRectangle(cornerRadius: item.isArtist ? cover / 2 : 8, style: .continuous))
+                .cardShadow(cornerRadius: item.isArtist ? cover / 2 : 8, opacity: 0.25, radius: 8, y: 3)
+                .scaleEffect(hover ? 1.03 : 1)
+            Spacer(minLength: 0)
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
                     Text(item.title)
@@ -493,14 +502,14 @@ struct TopResultCard: View {
                     if item.explicit { ExplicitBadge() }
                 }
                 HStack(spacing: 8) {
-                    // What it is, as a small tag (Spotify's "Artist" / "Song" pill).
-                    Text(item.typeLabel)
+                    // What it is, as a small tag ("Sanatçı", "Single", "Şarkı").
+                    Text(kindLabel)
                         .font(.system(size: 11.5, weight: .semibold))
                         .padding(.horizontal, 9)
                         .frame(height: 22)
-                        .background(Capsule().fill(Color.primary.opacity(0.08)))
-                    if !item.isArtist, !item.bylineText.isEmpty {
-                        Text(item.bylineText)
+                        .background(Capsule().fill(Color.primary.opacity(0.1)))
+                    if !meta.isEmpty {
+                        Text(meta)
                             .font(.system(size: 13))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -510,22 +519,10 @@ struct TopResultCard: View {
         }
         .padding(d.v(14, 18))
         .frame(maxWidth: .infinity, minHeight: d.v(160, 210), maxHeight: .infinity, alignment: .topLeading)
-        .background {
-            let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-            ZStack {
-                shape.fill(Color.primary.opacity(hover ? 0.09 : 0.05))
-                // The accent colour chosen in Settings and two neighbours of it: a diagonal
-                // blend and a soft glow in two corners; a little stronger in dark mode.
-                let tones = Self.tones(of: Color.brand)
-                let k: Double = scheme == .dark ? 1.25 : 0.85
-                shape.fill(LinearGradient(colors: [tones.0.opacity(0.30 * k), tones.1.opacity(0.18 * k), tones.2.opacity(0.10 * k)],
-                                          startPoint: .topLeading, endPoint: .bottomTrailing))
-                shape.fill(RadialGradient(colors: [tones.1.opacity(0.24 * k), .clear],
-                                          center: .topTrailing, startRadius: 0, endRadius: 260))
-                shape.fill(RadialGradient(colors: [tones.2.opacity(0.18 * k), .clear],
-                                          center: .bottomLeading, startRadius: 0, endRadius: 220))
-            }
-        }
+        .background { glow }
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
         .overlay(alignment: .bottomTrailing) {
             if hover {
                 // An artist: their popular songs.
@@ -537,10 +534,87 @@ struct TopResultCard: View {
                 .transition(.opacity)
             }
         }
+        .animation(.soft, value: hover)
         .contentShape(Rectangle())
         .onHover { h in withAnimation(.easeOut(duration: 0.15)) { hover = h } }
         .onTapGesture { app.open(item) }
         .contextMenu { ItemMenu(item: item) }
+    }
+
+    /// The cover's own colours spread across the card: the cover itself, much enlarged and
+    /// blurred, under a thin veil so the text reads in either mode. Without a cover, the
+    /// accent colour's blend.
+    @ViewBuilder private var glow: some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        ZStack {
+            shape.fill(Color.primary.opacity(0.05))
+            if let url = item.thumbnail {
+                GeometryReader { g in
+                    Artwork(url: url, cornerRadius: 0, placeholder: "music.note")
+                        .frame(width: g.size.width * 1.4, height: g.size.height * 1.4)
+                        .offset(x: -g.size.width * 0.2, y: -g.size.height * 0.2)
+                        .blur(radius: 46)
+                        .saturation(1.3)
+                        .opacity(scheme == .dark ? 0.62 : 0.5)
+                }
+                .allowsHitTesting(false)
+                // The light rises from the cover's corner and settles towards the text.
+                LinearGradient(stops: [
+                    .init(color: .clear, location: 0),
+                    .init(color: veil.opacity(0.18), location: 0.45),
+                    .init(color: veil.opacity(0.42), location: 1),
+                ], startPoint: .topLeading, endPoint: .bottomTrailing)
+                Color.primary.opacity(hover ? 0.05 : 0)
+            } else {
+                let tones = Self.tones(of: Color.brand)
+                let k: Double = scheme == .dark ? 1.25 : 0.85
+                shape.fill(LinearGradient(colors: [tones.0.opacity(0.30 * k), tones.1.opacity(0.18 * k), tones.2.opacity(0.10 * k)],
+                                          startPoint: .topLeading, endPoint: .bottomTrailing))
+                shape.fill(RadialGradient(colors: [tones.1.opacity(0.24 * k), .clear],
+                                          center: .topTrailing, startRadius: 0, endRadius: 260))
+                Color.primary.opacity(hover ? 0.04 : 0)
+            }
+        }
+    }
+
+    private var veil: Color { scheme == .dark ? .black : .white }
+
+    /// The tag: an album's own word for itself ("Single", "EP") where its subtitle has one.
+    private var kindLabel: String {
+        if item.kind == "album", let first = parts.first,
+           ["single", "ep", "albüm", "album"].contains(first.lowercased()) { return first }
+        return item.typeLabel
+    }
+
+    private var parts: [String] {
+        item.subtitle.components(separatedBy: " • ").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
+    /// What goes beside the tag, by kind: an artist's subscribers; an album's artist and
+    /// year; a song's or video's artist and length; a playlist's owner and size.
+    private var meta: String {
+        let typeWords: Set<String> = ["şarkı", "song", "video", "albüm", "album", "single", "ep", "sanatçı", "artist",
+                                      "çalma listesi", "playlist", "podcast", "bölüm", "episode", kindLabel.lowercased()]
+        var out = parts.filter { !typeWords.contains($0.lowercased()) }
+        if item.isArtist {
+            // "12,3 Mn abone" (or monthly listeners): the figures only.
+            out = out.filter { $0.contains(where: \.isNumber) }
+            return out.prefix(1).joined()
+        }
+        if !item.artists.isEmpty {
+            let names = item.artists.map(\.name)
+            out.removeAll { p in names.contains { $0.caseInsensitiveCompare(p) == .orderedSame } }
+            out.insert(names.joined(separator: ", "), at: 0)
+        }
+        if item.isTrack, let length = item.duration, !length.isEmpty {
+            out.removeAll { $0 == length }
+            // A song's album is long and says little here; its length says more.
+            out = Array(out.prefix(1)) + [length]
+        } else if item.kind == "album", let year = item.releaseYear {
+            out.removeAll { $0 == year }
+            out = Array(out.prefix(1)) + [year]
+        }
+        return out.prefix(3).joined(separator: " · ")
     }
 }
 

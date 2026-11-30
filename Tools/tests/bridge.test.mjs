@@ -529,3 +529,157 @@ test("a set's tracklist further down the comments is found on their next pages",
   assert.deepEqual(asked, ['watch', 'p1', 'p2']);
   assert.match(r.why, /2 sayfada 2 yorum/);
 });
+
+test('a numbered set list without times is read in order, on one line or many', async () => {
+  const bridge = loadBridge({}, loggedIn);
+  const line = '001 - Cello Tears - Boris Brejcha feat. Sascha Kid (Intro Edit) [Unreleased] 002 - Last Call - Boris Brejcha (Original) [Unreleased] 003 - Endor - Boris Brejcha (Original) 004 - Midnight Bells - Boris Brejcha 005 - Concussion - Boris Brejcha 006 - Bad Girl - Boris Brejcha';
+  const r = JSON.parse(await bridge.call('parseNumberedList', JSON.stringify({ text: line })));
+  assert.equal(r.length, 6);
+  assert.equal(r[0].title, 'Cello Tears - Boris Brejcha feat. Sascha Kid (Intro Edit) [Unreleased]');
+  assert.equal(r[3].title, 'Midnight Bells - Boris Brejcha');
+  assert.ok(r.every((e) => e.t === -1));
+  const lines = JSON.parse(await bridge.call('parseNumberedList', JSON.stringify({
+    text: 'Tracklist:\n1. One\n2. Two\n3. Three\n4. Four\n5. Five\n\nFollow me!' })));
+  assert.deepEqual(lines.map((e) => e.title), ['One', 'Two', 'Three', 'Four', 'Five']);
+  const few = JSON.parse(await bridge.call('parseNumberedList', JSON.stringify({ text: '1. Like\n2. Subscribe\n3. Share' })));
+  assert.deepEqual(few, []);
+});
+
+test('a plain set list under a heading is read line by line', async () => {
+  const bridge = loadBridge({}, loggedIn);
+  const text = [
+    'Thanks for watching 👁️',
+    '',
+    'Tracklist : Argy & SOLANCE - Assunto',
+    'Argy - Follow The Echo',
+    'Argy, Alok, Adam Beyer - Keep Up',
+    'Goom Gum - March',
+    'Argy & 7skies - MURDA',
+    'Tiësto - Love Comes Again (Zarka remix)',
+    '',
+    'Follow Argy: https://instagram.com/argy',
+  ].join('\n');
+  const r = JSON.parse(await bridge.call('parseUntimedList', JSON.stringify({ text })));
+  assert.deepEqual(r.map((e) => e.title), ['Argy & SOLANCE - Assunto', 'Argy - Follow The Echo',
+    'Argy, Alok, Adam Beyer - Keep Up', 'Goom Gum - March', 'Argy & 7skies - MURDA', 'Tiësto - Love Comes Again (Zarka remix)']);
+  assert.ok(r.every((e) => e.t === -1));
+  // Without a heading, a few "A - B" lines (credits) are no set list.
+  const credits = JSON.parse(await bridge.call('parseUntimedList', JSON.stringify({
+    text: 'Mix - Someone\nMaster - Someone Else\nVideo - A Studio' })));
+  assert.deepEqual(credits, []);
+});
+
+// --- 1001Tracklists, when YouTube has no list with times.
+
+const tlRow = (cls, name, cue, shown) =>
+  `<div class="tlpItem ${cls}" id="tlp_${cue}"><div class="cue noWrap action mt5" onclick="toggleCue(event);">${shown}</div>`
+  + `<input id="tlp_${cue}_cue_seconds" value="${cue}">`
+  + (name ? `<meta itemprop="name" content="${name}">` : '')
+  + `<span class="trackValue">ID <span>-</span> ID</span><span class="trackLabel">X</span></div>`;
+
+test("a 1001Tracklists page's songs are read with their times, mashup parts left out", async () => {
+  const bridge = loadBridge({}, loggedIn);
+  const html = '<html><link rel="canonical" href="https://www.1001tracklists.com/tracklist/2abc/argy.html">'
+    + tlRow('tlpTog', 'Argy &amp; SOLANCE - Assunto', 0, '00:00')
+    + tlRow('tlpTog', 'Argy - Follow The Echo', 245, '04:05')
+    + tlRow('tlpSubTog con', 'Some - Acappella', 0, '')
+    + tlRow('tlpTog', 'Goom Gum - March', 0, '')
+    + tlRow('tlpTog', '', 610, '10:10')
+    + '</html>';
+  const r = JSON.parse(await bridge.call('parseTlPage', JSON.stringify({ html })));
+  assert.deepEqual(r.map((e) => [e.t, e.title]),
+    [[0, 'Argy & SOLANCE - Assunto'], [245, 'Argy - Follow The Echo'], [-1, 'Goom Gum - March'], [610, 'ID - ID']]);
+});
+
+function loadWithHttp(routes) {
+  globalThis.window = globalThis;
+  delete globalThis.__ytmusic;
+  const asked = [];
+  globalThis.__nativeHttp = (url, method, headers, body, auth, ok) => {
+    asked.push({ url, body, auth });
+    for (const [match, reply] of routes) {
+      if (match(url, body)) { const [status, text] = reply(); ok(status, text); return; }
+    }
+    ok(200, '{}');
+  };
+  globalThis.ytcfg = { get: (k) => loggedIn[k] };
+  (0, eval)(source);
+  return { bridge: globalThis.__ytmusic, asked };
+}
+
+test('a set with nothing on YouTube is looked up on 1001Tracklists by its address', async () => {
+  const page = tlRow('tlpTog', 'One - A', 0, '00:00') + tlRow('tlpTog', 'Two - B', 300, '05:00') + tlRow('tlpTog', 'Three - C', 600, '10:00');
+  const { bridge, asked } = loadWithHttp([
+    [(u) => u.includes('search/result.php'), () => [200, '<div class="bItm "><a href="/tracklist/2abc/argy-set.html">Argy</a></div>']],
+    [(u) => u.includes('/tracklist/2abc/'), () => [200, page]],
+  ]);
+  const r = JSON.parse(await bridge.call('tracklist', JSON.stringify({ videoId: '9HnbBwI-uCI', duration: 3600 })));
+  assert.equal(r.source, '1001tracklists');
+  assert.equal(r.link, 'https://www.1001tracklists.com/tracklist/2abc/argy-set.html');
+  assert.deepEqual(r.entries.map((e) => e.t), [0, 300, 600]);
+  const search = asked.find((a) => a.url.includes('search/result.php'));
+  assert.match(search.body, /main_search=https%3A%2F%2Fwww\.youtube\.com%2Fwatch%3Fv%3D9HnbBwI-uCI/);
+  // Nothing of the account goes there.
+  assert.ok(asked.filter((a) => a.url.includes('1001tracklists')).every((a) => !a.auth));
+});
+
+test('when 1001Tracklists asks to slow down, it is left alone for a while', async () => {
+  const { bridge, asked } = loadWithHttp([
+    [(u) => u.includes('search/result.php'), () => [200, 'You have sent too many requests. Solve the captcha to unblock.']],
+  ]);
+  const a = JSON.parse(await bridge.call('tracklist', JSON.stringify({ videoId: 'aaaaaaaaaaa', duration: 3600 })));
+  assert.equal(a.entries.length, 0);
+  assert.match(a.why, /yavaşla/);
+  const b = JSON.parse(await bridge.call('tracklist', JSON.stringify({ videoId: 'bbbbbbbbbbb', duration: 3600 })));
+  assert.match(b.why, /beklemede/);
+  assert.equal(asked.filter((x) => x.url.includes('search/result.php')).length, 1);
+});
+
+test("a 1001Tracklists page answered with 206 is still read", async () => {
+  const page = tlRow('tlpTog', 'One - A', 0, '00:00') + tlRow('tlpTog', 'Two - B', 300, '05:00') + tlRow('tlpTog', 'Three - C', 600, '10:00');
+  const { bridge } = loadWithHttp([
+    [(u) => u.includes('search/result.php'), () => [200, '<div class="bItm "><a href="/tracklist/2abc/argy-set.html">Argy</a></div>']],
+    [(u) => u.includes('/tracklist/2abc/'), () => [206, page]],
+  ]);
+  const r = JSON.parse(await bridge.call('tracklist', JSON.stringify({ videoId: 'ccccccccccc', duration: 3600 })));
+  assert.equal(r.source, '1001tracklists');
+  assert.equal(r.entries.length, 3);
+});
+
+test("a 1001Tracklists row is found whatever order its id and classes come in", async () => {
+  const bridge = loadBridge({}, loggedIn);
+  const row = (n, name, cue) => `<div id="tlp${n}_content" class="bItm tlpItem tlpTog oddRow" data-trno="${n}">`
+    + `<div class="cue noWrap action mt5" onclick="toggleCue(event);">x</div><input type="hidden" id="tlp${n}_cue_seconds" value="${cue}">`
+    + `<meta itemprop="name" content="${name}"></div>`;
+  const html = row(0, 'Argy &amp; SOLANCE - Assunto', 0) + row(1, 'Argy - Follow The Echo', 245) + row(2, 'Goom Gum - March', 1172)
+    + '<div class="bItm tlpItem tlpTog con" id="tlp3_content"><input id="tlp3_cue_seconds" value="1200"><meta itemprop="name" content="Over - Lay"></div>';
+  const r = JSON.parse(await bridge.call('parseTlPage', JSON.stringify({ html })));
+  assert.deepEqual(r.map((e) => [e.t, e.title]),
+    [[0, 'Argy & SOLANCE - Assunto'], [245, 'Argy - Follow The Echo'], [1172, 'Goom Gum - March']]);
+});
+
+test("a 1001Tracklists page's times come from its own cue list, rows it leaves out stay untimed", async () => {
+  const bridge = loadBridge({}, loggedIn);
+  const row = (n, name) => `<div id="tlp${n}_content" class="bItm tlpItem tlpTog">`
+    + `<div class="cue noWrap action mt5" onclick="toggleCue(event);"></div><input type="hidden" id="tlp${n}_cue_seconds" value="0">`
+    + `<meta itemprop="name" content="${name}"></div>`;
+  const cue = (n, sec) => `cueValuesEntry = {}; cueValuesEntry.seconds = ${sec}; cueValuesEntry.number = '${n}'; cueValuesEntry.idPlayer = ''; `
+    + `cueValuesEntry.ids = []; cueValuesEntry.ids[0] = 'tlp${n}_content'; cueValueData.push(cueValuesEntry); cueValues.push(${sec});`;
+  const html = row(0, 'A - One') + row(1, 'B - Two') + row(2, 'C - Three')
+    + `<script>var cueValueData = []; var cueValues = []; ${cue(0, 0)} ${cue(2, 1172)}</script>`;
+  const r = JSON.parse(await bridge.call('parseTlPage', JSON.stringify({ html })));
+  assert.deepEqual(r.map((e) => e.t), [0, -1, 1172]);
+});
+
+test('a 1001Tracklists list with few times is shown numbered, in its order', async () => {
+  const page = tlRow('tlpTog', 'One - A', 0, '') + tlRow('tlpTog', 'Two - B', 0, '') + tlRow('tlpTog', 'Three - C', 1172, '19:32')
+    + tlRow('tlpTog', 'Four - D', 0, '');
+  const { bridge } = loadWithHttp([
+    [(u) => u.includes('search/result.php'), () => [200, '<div class="bItm "><a href="/tracklist/2abc/x.html">X</a></div>']],
+    [(u) => u.includes('/tracklist/2abc/'), () => [200, page]],
+  ]);
+  const r = JSON.parse(await bridge.call('tracklist', JSON.stringify({ videoId: 'ddddddddddd', duration: 3600 })));
+  assert.equal(r.source, '1001tracklists');
+  assert.deepEqual(r.entries.map((e) => e.t), [-1, -1, -1, -1]);
+  assert.deepEqual(r.entries.map((e) => e.title), ['One - A', 'Two - B', 'Three - C', 'Four - D']);
+});

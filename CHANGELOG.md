@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **Search from any page.** Typing in the search field while a page opened from the results (an album, an artist) was on top left that page there; the results now come back to the front.
+- **Set lists without times.** A set list that only numbers its songs ("001 - Song", "1. Song", on lines of their own or run together) is shown too, in order, numbered instead of timed; since it doesn't say where each song starts, nothing is highlighted or jumped to. A plain list of "Artist - Song" lines under a heading ("Tracklist :", "Set list") counts too. A list with times, wherever it is, still comes first.
+- **Set lists from 1001Tracklists.** When YouTube has no list with times for a set (no chapters, nothing in the description or the comments), the set is looked up on 1001Tracklists by its YouTube address, as the site's own search does, and the list found is shown with the times its community has set; songs nobody has timed yet are listed with a dash, and a list where most songs have no time is shown numbered, in its order. "From 1001Tracklists" under the list opens its page there. One search and one page per set at most, nothing of your account is sent there, and when the site asks to slow down it is left alone for half an hour.
+- **Videos in search as videos.** The Videos filter of the search results shows wide video cards, as the rest of the app does, instead of a song list; their "Show More" is the same pill as under every other grid (as are "Show All" under song lists and the one in Listening summary, which were plain links).
+- **A top result in its own colours.** The Top result card glows in the colours of its own cover (the cover, blurred, spread across the card) instead of the accent colour, and fits its kind: an artist's photo is round with their subscribers beside it, an album shows its own kind (Single, EP) with its artist and year, a song its artist and length.
+
+- For contributors: making the release's disk image tries again when the build machine finds the disk busy, and a step that hangs stops after 20 minutes.
+
 ## 3.4.1 — 2026-11-30
 
 Add songs, albums and playlists to the queue; set lists read from more places; a few page fixes.

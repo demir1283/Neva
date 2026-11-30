@@ -306,6 +306,16 @@ final class AppModel {
         path = []
     }
 
+    /// Typing or pressing Enter in the search field: the results come to the front, also
+    /// when a page opened from them (an album, an artist) is on top.
+    func showSearchResults() {
+        if section != .search {
+            select(.search)
+        } else if !path.isEmpty {
+            withAnimation(.soft) { path = [] }
+        }
+    }
+
     func push(_ target: BrowseTarget) {
         if path.last == target { return }
         path.append(target)

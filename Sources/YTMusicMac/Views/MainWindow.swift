@@ -152,7 +152,7 @@ struct ToolbarSearchField: View {
                     SearchSuggestionModel.shared.dismiss()
                     SearchField.endEditing()
                     if link != nil { openLink(); return }
-                    if app.section != .search { app.select(.search) }
+                    app.showSearchResults()
                 }
                 .onExitCommand { focused = false }   // Esc: stop typing, space plays again
             if let link {
@@ -190,8 +190,8 @@ struct ToolbarSearchField: View {
                 showSuggestions()
                 return
             }
-            if !q.trimmingCharacters(in: .whitespaces).isEmpty && app.section != .search {
-                app.select(.search)
+            if !q.trimmingCharacters(in: .whitespaces).isEmpty {
+                app.showSearchResults()
             }
             SearchSuggestionModel.shared.update(q, engine: app.engine)
         }

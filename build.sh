@@ -132,7 +132,16 @@ if [ "$MODE" = "--package" ]; then
   mkdir -p dist/dmg
   ditto "$APP" "dist/dmg/$APP"
   ln -s /Applications dist/dmg/Applications
-  hdiutil create -volname "$DISPLAY_NAME" -srcfolder dist/dmg -ov -format UDZO -fs HFS+ dist/YT-Music.dmg >/dev/null
+  # hdiutil now and then finds the disk busy on build machines ("Resource busy"): a few
+  # more tries, a little apart, before giving up.
+  for try in 1 2 3 4 5; do
+    if hdiutil create -volname "$DISPLAY_NAME" -srcfolder dist/dmg -ov -format UDZO -fs HFS+ dist/YT-Music.dmg >/dev/null; then
+      break
+    fi
+    if [ "$try" = 5 ]; then echo "✗ Disk görüntüsü oluşturulamadı" >&2; exit 1; fi
+    echo "  hdiutil başarısız ($try. deneme), tekrar deneniyor…"
+    sleep $((try * 5))
+  done
   rm -rf dist/dmg
   lipo -archs "$APP/Contents/MacOS/$APP_NAME"
   echo "✓ Hazır: $(pwd)/dist/YT-Music.dmg ($(du -h dist/YT-Music.dmg | cut -f1))"

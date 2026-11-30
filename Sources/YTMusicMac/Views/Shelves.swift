@@ -453,11 +453,10 @@ struct TrackListSection: View {
             TrackList(items: shown, numbered: numbered, showArtwork: true, showAlbum: true)
                 .padding(.horizontal, d.pad)
             if section.items.count > limit {
-                Button(expanded ? M.t("Daha Az Göster", "Show Less") : M.t("Tümünü Göster", "Show All")) {
-                    withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() }
+                MoreButton(expand: !expanded, moreTitle: M.t("Tümünü Göster", "Show All")) {
+                    withAnimation(.soft) { expanded.toggle() }
                 }
-                .buttonStyle(.link)
-                .font(.system(size: 12, weight: .semibold))
+                .frame(maxWidth: .infinity, alignment: .trailing)
                 .padding(.horizontal, d.pad)
             }
         }
@@ -1231,13 +1230,15 @@ struct PagedCardGrid: View {
 struct MoreButton: View {
     let expand: Bool
     var loading = false
+    /// Another word for "more" ("Tümünü Göster"); "less" always reads "Daha Az Göster".
+    var moreTitle: String? = nil
     let action: () -> Void
     @ViewState var hover = false
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 6) {
-                Text(expand ? M.t("Daha Fazla Göster", "Show More") : M.t("Daha Az Göster", "Show Less"))
+                Text(expand ? (moreTitle ?? M.t("Daha Fazla Göster", "Show More")) : M.t("Daha Az Göster", "Show Less"))
                     .font(.system(size: 12, weight: .semibold))
                 Group {
                     if loading {

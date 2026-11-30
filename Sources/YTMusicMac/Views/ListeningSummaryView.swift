@@ -96,11 +96,11 @@ struct ListeningSummaryView: View {
                 .padding(.horizontal, d.pad)
                 .animation(.soft, value: allSongs)
             if s.topSongs.count > 20 {
-                Button(allSongs ? M.t("Daha Az Göster", "Show Less") : M.t("Daha Fazla Göster", "Show More")) {
+                MoreButton(expand: !allSongs) {
                     withAnimation(.soft) { allSongs.toggle() }
                 }
-                .buttonStyle(.link)
-                .frame(maxWidth: .infinity)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.horizontal, d.pad)
             }
         }
     }
