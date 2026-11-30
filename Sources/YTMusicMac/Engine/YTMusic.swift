@@ -374,6 +374,7 @@ final class YTMusic {
     /// brings nothing new), the song's radio follows, as YouTube Music does. Retries with a
     /// growing pause, since right after launch the connection may still be coming up.
     private func ensureUpcoming() async {
+        guard !upNextCleared else { return }
         if queueContinuation != nil, items.indices.contains(queueIndex), queueIndex == items.count - 1 {
             await loadMoreQueue()
         }
@@ -453,6 +454,7 @@ final class YTMusic {
         playToken += 1
         let token = playToken
         resolving = true
+        upNextCleared = false
         audio?.pause()
         Task {
             do {
@@ -692,6 +694,8 @@ final class YTMusic {
             out[i].selected = i == queueIndex
         }
         if out != queue { queue = out }
+        let upcoming = queueIndex + 1 < items.count
+        if upcoming != hasUpcoming { hasUpcoming = upcoming }
     }
 
     private func pushNowPlaying() {
@@ -1149,9 +1153,109 @@ final class YTMusic {
             items.append(contentsOf: fresh)
             return
         }
-        let head = Array(items[...queueIndex])
-        let pending = Array(items[(queueIndex + 1)...]) + fresh
+        // Songs the listener added stay where they are, right after the current one.
+        let end = addedEnd
+        let head = Array(items[..<end])
+        let pending = Array(items[end...]) + fresh
         items = head + QueueCurator.arrange(pending: pending, fixed: head)
+    }
+
+    // MARK: - The listener's own queue
+
+    /// A running number for added songs' identity in lists.
+    @ObservationIgnored private var addedCount = 0
+    /// "Sırayı Boşalt" was used: no list page or radio is filled in after the current song
+    /// until something new is played; what the listener adds still plays.
+    @ObservationIgnored private var upNextCleared = false
+    /// Whether anything comes after the current song (for "Sırayı Boşalt").
+    private(set) var hasUpcoming = false
+
+    /// Where the songs the listener added after the current one end.
+    private var addedEnd: Int {
+        var at = queueIndex + 1
+        while at < items.count, items[at].added != nil { at += 1 }
+        return min(at, items.count)
+    }
+
+    /// The songs a card stands for, ready for the queue. `single`: just that song, with
+    /// what its own queue gives (large cover, album, rating); otherwise an album's or
+    /// playlist's songs, a few pages at most, disliked ones left out.
+    func queueRows(endpoint: String, single videoId: String? = nil) async -> [QueueEntry] {
+        guard let q = try? await call("watchQueue", ["endpoint": endpoint, "context": ""], as: WatchQueue.self)
+        else { return [] }
+        if let videoId {
+            return q.items.first { $0.videoId == videoId }.map { [$0] } ?? []
+        }
+        var rows = q.items
+        var token = q.continuation
+        var pages = 0
+        while let t = token, pages < 4, rows.count < 300 {
+            guard let more = try? await call("queueMore", ["token": t], as: WatchQueue.self),
+                  !more.items.isEmpty else { break }
+            rows += more.items
+            token = more.continuation == t ? nil : more.continuation
+            pages += 1
+        }
+        var seen = Set<String>()
+        return filtered(rows, keep: nil).0.filter { e in e.videoId.map { seen.insert($0).inserted } ?? false }
+    }
+
+    /// Puts songs in the queue: right after the current song (`next`, "Sıradaki Olarak
+    /// Çal") or after the songs added before them ("Sıraya Ekle").
+    func enqueue(_ rows: [QueueEntry], next: Bool) {
+        guard !rows.isEmpty, items.indices.contains(queueIndex) else { return }
+        let marked = rows.map { row -> QueueEntry in
+            var e = row
+            addedCount += 1
+            e.added = "added-\(addedCount)-\(e.videoId ?? e.title)"
+            e.selected = false
+            return e
+        }
+        let at = next ? queueIndex + 1 : addedEnd
+        items.insert(contentsOf: marked, at: at)
+        publishQueue()
+        saveSession()
+        if at == queueIndex + 1 { readyNext() }
+        EngineLog.write("Kullanıcı: \(next ? "sıradaki olarak" : "sıraya") \(rows.count) şarkı eklendi (\(rows.first?.title ?? "?")\(rows.count > 1 ? "…" : ""))")
+    }
+
+    /// "Sıradan Kaldır" on a song in "Sıradaki".
+    func removeFromQueue(index: Int) {
+        guard index > queueIndex, items.indices.contains(index) else { return }
+        let gone = items.remove(at: index)
+        publishQueue()
+        saveSession()
+        if index == queueIndex + 1 { readyNext() }
+        EngineLog.write("Kullanıcı: sıradan kaldırıldı: \(gone.title)")
+    }
+
+    /// "Sırayı Boşalt": everything after the current song goes, and nothing is filled in
+    /// after it (no next page, no radio) until something new is played.
+    func clearUpcoming() {
+        guard items.indices.contains(queueIndex) else { return }
+        let dropped = items.count - queueIndex - 1
+        items = Array(items[...queueIndex])
+        queueContinuation = nil
+        upNextCleared = true
+        audio?.discardNext()
+        publishQueue()
+        saveSession()
+        EngineLog.write("Kullanıcı: sıra boşaltıldı (\(dropped) şarkı)")
+    }
+
+    /// The song after the current one changed: get the new one ready, as at a song's start.
+    private func readyNext() {
+        guard audio?.hasItem == true, let current = track?.videoId, repeatMode != "ONE" else { return }
+        guard items.indices.contains(queueIndex + 1), let next = items[queueIndex + 1].videoId else {
+            audio?.discardNext()
+            return
+        }
+        Task {
+            guard let s = try? await stream(for: next), track?.videoId == current,
+                  items.indices.contains(queueIndex + 1), items[queueIndex + 1].videoId == next else { return }
+            audio?.prepareNext(url: s.playURL, headers: s.headers)
+            EngineLog.write("Sıradaki hazır: \(next) (sıra değişti)")
+        }
     }
 
     // MARK: - Listening
@@ -1384,9 +1488,16 @@ final class YTMusic {
         }
     }
 
+    /// Albums a playlist's page left out (its music videos'), read from its play queue.
+    func albumsFor(playlistId: String, videoIds: [String]) async -> [String: AlbumRef] {
+        (try? await call("albumsFor", ["playlistId": playlistId, "videoIds": videoIds], as: [String: AlbumRef].self)) ?? [:]
+    }
+
     /// Play counts a playlist's page left out, read from the same list on YouTube.
-    func playCounts(playlistId: String, videoIds: [String]) async -> [String: String] {
-        (try? await call("playCounts", ["playlistId": playlistId, "videoIds": videoIds], as: [String: String].self)) ?? [:]
+    /// `albumId`: the album page asking, whose own rows have no count to give.
+    func playCounts(playlistId: String, videoIds: [String], albumId: String? = nil) async -> [String: String] {
+        (try? await call("playCounts", ["playlistId": playlistId, "videoIds": videoIds, "albumId": albumId ?? ""],
+                         as: [String: String].self)) ?? [:]
     }
 
     /// Lengths a list's page left out (podcast episodes), read from its play queue.
@@ -1534,9 +1645,10 @@ final class YTMusic {
     }
 
     func shuffle() {
-        guard queueIndex + 1 < items.count else { return }
-        let head = Array(items[...queueIndex])
-        let tail = Array(items[(queueIndex + 1)...]).shuffled()
+        let end = addedEnd
+        guard end < items.count else { return }
+        let head = Array(items[..<end])
+        let tail = Array(items[end...]).shuffled()
         items = head + tail
         publishQueue()
     }
@@ -1745,6 +1857,22 @@ final class YTMusic {
     func searchMore(_ token: String) async throws -> MoreResult {
         try await call("searchMore", ["token": token])
     }
+
+    /// A long video's set list (its chapters, description or comments), kept while the app runs.
+    func tracklist(videoId: String, duration: Double) async -> Setlist? {
+        if let kept = setlistCache[videoId] { return kept }
+        do {
+            let found = try await call("tracklist", ["videoId": videoId, "duration": duration], as: Setlist.self)
+            setlistCache[videoId] = found
+            let looked = found.why.map { " (" + $0 + ")" } ?? ""
+            EngineLog.write("Set listesi \(videoId): \(found.entries.count) parça, kaynak \(found.source ?? "yok")\(looked)")
+            return found
+        } catch {
+            EngineLog.write("Set listesi alınamadı \(videoId): \(error.localizedDescription)")
+            return nil
+        }
+    }
+    @ObservationIgnored private var setlistCache: [String: Setlist] = [:]
 
     func lyrics(videoId: String) async throws -> LyricsData {
         try await call("lyrics", ["videoId": videoId])

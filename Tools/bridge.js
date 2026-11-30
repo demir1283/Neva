@@ -912,6 +912,106 @@
     return out;
   }
 
+  // Songs' play counts on YouTube Music pages that list them with one: their own release's
+  // page (a single or album of theirs, not the album asked about, `skipAlbum`), then their
+  // artists' pages (top songs). The song's queue row names both, with links.
+  async function ownReleasePlays(ids, skipAlbum, why) {
+    const out = {};
+    const pages = new Map();   // browseId → its songs (read once, shared by the songs)
+    const songsOf = (browseId) => {
+      if (!pages.has(browseId)) {
+        pages.set(browseId, api('browse', { browseId })
+          .then((r) => collectItems(r).filter((i) => i.videoId && i.plays))
+          .catch(() => []));
+      }
+      return pages.get(browseId);
+    };
+    const norm = (t) => String(t || '').toLowerCase().replace(/\s*[([].*$/, '').trim();
+    await Promise.all(ids.map(async (id) => {
+      try {
+        const r = await api('next', { videoId: id, isAudioOnly: true });
+        const row = panelRows(r.contents).find((x) => x.p.videoId === id)?.p;
+        if (!row) { why.push(`${id}: sıra satırı yok`); return; }
+        const runs = row.longBylineText?.runs;
+        const title = norm(text(row.title));
+        const album = albumLink(runs);
+        const places = [];
+        if (album && album.id !== skipAlbum) places.push(album.id);
+        for (const a of links(runs)) places.push(a.id);
+        const seen = [];
+        const match = (songs) => songs.find((i) => i.videoId === id) || songs.find((i) => norm(i.title) === title);
+        for (const place of places) {
+          const songs = await songsOf(place);
+          const same = match(songs);
+          if (same) { out[id] = same.plays; return; }
+          seen.push(`${place.slice(0, 8)}:${songs.length}`);
+        }
+        // Last, YouTube Music's search for the song and its artists: its rows carry counts.
+        const query = `${text(row.title)} ${links(runs).map((a) => a.name).join(' ')}`.trim();
+        try {
+          const found = collectItems(await api('search', { query })).filter((i) => i.videoId && i.plays);
+          const same = match(found);
+          if (same) { out[id] = same.plays; return; }
+          seen.push(`arama:${found.length}`);
+        } catch (e) { seen.push(`arama: ${e.message}`); }
+        why.push(`${id} "${title}": yok (${seen.join(', ')})`);
+      } catch (e) { why.push(`${id}: ${e.message}`); }
+    }));
+    return out;
+  }
+
+  // Videos' own view counts, written as YouTube Music writes play counts ("1,6 Mr").
+  async function viewCounts(ids, why = []) {
+    const out = {};
+    const fmt = new Intl.NumberFormat(uiTurkish ? 'tr' : 'en', { notation: 'compact', maximumFractionDigits: 1 });
+    await Promise.all(ids.map(async (id) => {
+      // The watch page's short count ("1,6 Mr görüntüleme") first: YouTube asks less of it
+      // than of the player data, which can come back refused.
+      try {
+        const page = await webApi('next', { videoId: id });
+        const vc = findKey(page, 'videoViewCountRenderer');
+        const short = text(vc?.shortViewCount) || text(vc?.extraShortViewCount);
+        if (short && /\d/.test(short)) { out[id] = playNumber(short); return; }
+        const fact = findKey(page, 'viewCountFactoidRenderer');
+        const full = Number((vc?.originalViewCount || text(vc?.viewCount)
+          || text(findKey(fact, 'value')) || '').toString().replace(/\D/g, ''));
+        if (full > 0) { out[id] = fmt.format(full); return; }
+        why.push(`${id}: izleme sayfasında sayı yok`);
+      } catch (e) { why.push(`${id}: izleme sayfası ${e.message}`); }
+      try {
+        const r = await webApi('player', { videoId: id });
+        const n = Number(r.videoDetails?.viewCount || 0);
+        if (n > 0) out[id] = fmt.format(n);
+        else why.push(`${id}: oynatıcı ${r.playabilityStatus?.status || 'sayı yok'}`);
+      } catch (e) { why.push(`${id}: oynatıcı ${e.message}`); }
+    }));
+    return out;
+  }
+
+  // The albums of a list's music videos, which its page leaves without one: the list's play
+  // queue names each one's album when it has one (a live recording or a DJ set has none).
+  async function queueAlbums(playlistId, want, pages) {
+    const out = {};
+    const base = { isAudioOnly: true, enablePersistentPlaylistPanel: true };
+    const r = await api('next', Object.assign({ playlistId: plId(playlistId) }, base));
+    let rows = panelRows(r.contents);
+    let token = panelToken(r);
+    for (let page = 0; page < pages; page++) {
+      for (const { p } of rows) {
+        if (!want.has(p.videoId)) continue;
+        const album = albumLink(p.longBylineText?.runs);
+        if (album) { out[p.videoId] = album; want.delete(p.videoId); }
+      }
+      if (!want.size || !token) break;
+      let c;
+      try { c = await api('next', base, ctokenQuery(token)); } catch (e) { break; }
+      rows = panelRows(c.continuationContents);
+      const next = panelToken(c.continuationContents);
+      token = next === token ? null : next;
+    }
+    return out;
+  }
+
   // Play counts of a playlist's songs from the same list on YouTube, whose rows carry the
   // views that YouTube Music's playlist page leaves out: page by page until every one in
   // `want` is found (or, with no `want`, all of the first `pages` pages).
@@ -943,6 +1043,92 @@
       if (!token) break;
       try { r = await webApi('browse', { continuation: token }); } catch (e) { break; }
     }
+    return out;
+  }
+
+  // ── Set lists ──
+  // A long set's songs and where each starts, written as timestamps ("[12:34] Artist - Song",
+  // "1:02:33 Song", "Song (45:10)"): at least three, each later than the one before.
+  const STAMPS = /(?:^|[\s\[(])((?:\d{1,2}:)?\d{1,2}:\d{2})(?=$|[\s\])\-–—|.,:])/g;
+  const seconds = (stamp) => stamp.split(':').map(Number).reduce((a, b) => a * 60 + b, 0);
+  const songTitle = (s) => s.replace(/[\[(]?(?:\d{1,2}:)?\d{1,2}:\d{2}[\])]?/g, ' ')
+    .replace(/^\s*(?:\d{1,3}[.)]|#\d{1,3})\s+/, '')
+    .replace(/^[\s\-–—|:.•~>,;]+|[\s\-–—|:.•~<,;]+$/g, '')
+    .replace(/\s{2,}/g, ' ').trim();
+  // A line may hold several songs ("0:00 One 3:45 Two 7:30 Three", or "One 0:00, Two 3:45"):
+  // each timestamp starts (or ends) a song. A range
+  // ("12:34 - 15:20 Song") is one song, at its first time.
+  function stampedParts(line) {
+    const hits = [...line.matchAll(STAMPS)].map((m) => {
+      const at = m.index + m[0].indexOf(m[1]);
+      return { t: seconds(m[1]), at, end: at + m[1].length };
+    });
+    if (hits.length <= 1) {
+      return hits.length ? [{ t: hits[0].t, title: songTitle(line) }] : [];
+    }
+    // Words after the last time: the times come before their songs (anything before the
+    // first, such as "Tracklist:", is left out); none: each song comes before its time.
+    const leading = !!songTitle(line.slice(hits[hits.length - 1].end));
+    const out = [];
+    let carried = null;
+    hits.forEach((h, i) => {
+      const piece = leading ? line.slice(h.at, i + 1 < hits.length ? hits[i + 1].at : line.length)
+                            : line.slice(i ? hits[i - 1].end : 0, h.end);
+      const title = songTitle(piece);
+      const t = carried ?? h.t;
+      if (!title) { if (leading && carried == null) carried = h.t; return; }
+      carried = null;
+      out.push({ t, title });
+    });
+    return out;
+  }
+  function parseTracklist(textBlock, duration) {
+    const out = [];
+    for (const raw of String(textBlock || '').split(/\r?\n/)) {
+      for (const e of stampedParts(raw.trim())) {
+        if (e.title.length > 140) continue;     // a paragraph that mentions a time, not a song
+        out.push(e);
+      }
+    }
+    // Only a run that moves forward counts; a list that starts far in is no tracklist.
+    const list = [];
+    for (const e of out) {
+      if (list.length && e.t <= list[list.length - 1].t) continue;
+      if (duration && e.t > duration + 30) continue;
+      list.push(e);
+    }
+    if (list.length < 3 || list[0].t > 15 * 60) return [];
+    return list.map((e, i) => ({ t: e.t, title: e.title || `${uiTurkish ? 'Parça' : 'Track'} ${i + 1}` }));
+  }
+
+  // The next page of a video's comments (not a thread's replies): the last item of the list.
+  function commentsNextToken(c) {
+    for (const ep of c?.onResponseReceivedEndpoints || []) {
+      const items = (ep.reloadContinuationItemsCommand || ep.appendContinuationItemsAction)?.continuationItems || [];
+      const last = items[items.length - 1]?.continuationItemRenderer;
+      const token = last && findKey(last, 'continuationCommand')?.token;
+      if (token) return token;
+    }
+    return null;
+  }
+
+  // The words of a comment, in either of YouTube's comment formats.
+  function commentsOf(r) {
+    const out = [];
+    const muts = r?.frameworkUpdates?.entityBatchUpdate?.mutations || [];
+    for (const m of muts) {
+      const p = m.payload?.commentEntityPayload;
+      if (p) out.push({ text: p.properties?.content?.content || '', author: p.author?.displayName || '' });
+    }
+    (function walk(n) {
+      if (!n || typeof n !== 'object') return;
+      if (Array.isArray(n)) { n.forEach(walk); return; }
+      if (n.commentRenderer) {
+        out.push({ text: text(n.commentRenderer.contentText), author: text(n.commentRenderer.authorText) });
+        return;
+      }
+      for (const k in n) { if (!SKIP.has(k)) walk(n[k]); }
+    })(r?.onResponseReceivedEndpoints || r);
     return out;
   }
 
@@ -1183,6 +1369,16 @@
             const found = await queueArtists(list, new Set(unlinked.map((i) => i.videoId)));
             for (const i of unlinked) if (found[i.videoId]) i.artists = found[i.videoId];
           } catch (e) { /* the names stay as plain text */ }
+        }
+      }
+      // A playlist's music videos come without an album: from its queue, with the page.
+      if (playlistPlays) {
+        const albumless = sections.flatMap((x) => x.items).filter((i) => i.videoId && !i.album);
+        if (albumless.length) {
+          try {
+            const found = await queueAlbums(browseId.slice(2), new Set(albumless.map((i) => i.videoId)), 4);
+            for (const i of albumless) if (found[i.videoId]) i.album = found[i.videoId];
+          } catch (e) { /* they stay without one */ }
         }
       }
       if (playlistPlays) {
@@ -1490,11 +1686,106 @@
       throw new Error(uiTurkish ? 'Bağlantının gittiği yer bulunamadı' : 'Nothing was found behind this link');
     },
 
-    // Play counts a list's page left out, from the same list on YouTube (see webPlays).
-    async playCounts({ playlistId, videoIds }) {
+    // A long video's set list: YouTube's own chapters, else the description, else the top
+    // comments (one more request, only when the first two have none). `duration` in seconds.
+    async parseTracklist({ text: t, duration }) { return parseTracklist(t, duration); },
+
+    async tracklist({ videoId, duration }) {
+      const r = await webApi('next', { videoId });
+      const why = [];
+      const chapters = [];
+      const markers = [];
+      (function walk(n, panel) {
+        if (!n || typeof n !== 'object') return;
+        if (Array.isArray(n)) { n.forEach((x) => walk(x, panel)); return; }
+        const c = n.chapterRenderer;
+        if (c && c.timeRangeStartMillis != null) {
+          chapters.push({ t: Math.round(c.timeRangeStartMillis / 1000), title: text(c.title) });
+          return;
+        }
+        // The chapters panel beside the video ("In this video"); YouTube's own guessed
+        // "key moments" (auto chapters) aren't songs and are left out.
+        const p = n.engagementPanelSectionListRenderer;
+        if (p) panel = `${p.targetId || ''} ${p.panelIdentifier || ''}`;
+        const m = n.macroMarkersListItemRenderer;
+        if (m) {
+          const t = m.onTap?.watchEndpoint?.startTimeSeconds;
+          if (t != null && !/auto/i.test(panel || '')) markers.push({ t: Number(t), title: text(m.title) });
+          return;
+        }
+        for (const k in n) { if (!SKIP.has(k)) walk(n[k], panel); }
+      })(r, '');
+      const ordered = (list) => {
+        const seenT = new Set();
+        return list.filter((c) => !seenT.has(c.t) && seenT.add(c.t)).sort((a, b) => a.t - b.t);
+      };
+      const chapterList = ordered(chapters.length >= 3 ? chapters : markers);
+      why.push(`bölüm ${chapters.length}/${markers.length}`);
+      if (chapterList.length >= 3) return { entries: chapterList, source: 'chapters', why: why.join(', ') };
+
+      const description = findKey(r, 'attributedDescriptionBodyText')?.content
+        || findKey(r, 'attributedDescription')?.content || text(findKey(r, 'description')) || '';
+      const fromDescription = parseTracklist(description, duration);
+      why.push(`açıklama ${description.length} harf`);
+      if (fromDescription.length) return { entries: fromDescription, source: 'description', why: why.join(', ') };
+
+      // The comments: the token for their first page sits in the watch page; a few pages
+      // (top comments first) until a list turns up.
+      let token = null;
+      (function walk(n) {
+        if (token || !n || typeof n !== 'object') return;
+        if (Array.isArray(n)) { n.forEach(walk); return; }
+        if (n.itemSectionRenderer && /comment/i.test(n.itemSectionRenderer.sectionIdentifier || '')) {
+          token = findKey(n.itemSectionRenderer, 'continuationCommand')?.token || null;
+          return;
+        }
+        for (const k in n) { if (!SKIP.has(k)) walk(n[k]); }
+      })(r);
+      if (!token) { why.push('yorum yok'); return { entries: [], source: null, why: why.join(', ') }; }
+      let best = { entries: [], source: null };
+      let read = 0;
+      let pages = 0;
+      while (token && pages < 4) {
+        let c;
+        try { c = await webApi('next', { continuation: token }); } catch (e) { why.push(`yorum hatası: ${e.message}`); break; }
+        pages += 1;
+        const found = commentsOf(c);
+        read += found.length;
+        for (const cm of found) {
+          const list = parseTracklist(cm.text, duration);
+          if (list.length > best.entries.length) best = { entries: list, source: `comment:${cm.author}` };
+        }
+        if (best.entries.length >= 3) break;
+        const next = commentsNextToken(c);
+        token = next && next !== token ? next : null;
+      }
+      why.push(`${pages} sayfada ${read} yorum`);
+      return { ...best, why: why.join(', ') };
+    },
+
+    // Albums a list's page left out (its music videos'), from its play queue.
+    async albumsFor({ playlistId, videoIds }) {
       const want = new Set(videoIds || []);
       if (!playlistId || !want.size) return {};
-      return webPlays(playlistId, want, 10);
+      return queueAlbums(playlistId, want, 8);
+    },
+
+    // Play counts a list's page left out, from the same list on YouTube (see webPlays).
+    async playCounts({ playlistId, videoIds, albumId }) {
+      const want = new Set(videoIds || []);
+      if (!playlistId || !want.size) return {};
+      const why = [];
+      const out = await webPlays(playlistId, new Set(want), 10).catch((e) => { why.push(`liste: ${e.message}`); return {}; });
+      // Songs the list on YouTube doesn't show a count for (other artists' songs on an
+      // album, say): first on their own release's page on YouTube Music, then each one's
+      // own view count on YouTube — a handful at most.
+      let rest = [...want].filter((v) => !(v in out));
+      if (rest.length) Object.assign(out, await ownReleasePlays(rest.slice(0, 20), albumId || null, why));
+      rest = rest.filter((v) => !(v in out));
+      if (rest.length) Object.assign(out, await viewCounts(rest.slice(0, 20), why));
+      // What went wrong, for the app's log (not a song).
+      if ([...want].some((v) => !(v in out)) && why.length) out._why = why.slice(0, 16).join(' | ');
+      return out;
     },
 
     // The lengths of a list's songs or episodes that its page left out (podcast episodes

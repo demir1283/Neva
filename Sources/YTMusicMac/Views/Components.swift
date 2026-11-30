@@ -476,6 +476,16 @@ struct ItemMenu: View {
         if item.isTrack {
             Button(M.t("Şarkı Radyosunu Başlat", "Start Song Radio")) { app.startRadio(item) }
         }
+        if app.canQueue(item) || app.engine.hasUpcoming {
+            Divider()
+            if app.canQueue(item) {
+                Button(M.t("Sıradaki Olarak Çal", "Play Next")) { app.enqueue(item, next: true) }
+                Button(M.t("Sıraya Ekle", "Add to Queue")) { app.enqueue(item, next: false) }
+            }
+            if app.engine.hasUpcoming {
+                Button(M.t("Sırayı Boşalt", "Clear Queue")) { app.clearQueue() }
+            }
+        }
         if item.isTrack, let v = item.videoId, app.engine.loggedIn {
             Divider()
             Button(M.t("Çalma Listesine Ekle…", "Add to Playlist…")) { app.addToPlaylist(item) }
@@ -564,11 +574,40 @@ private struct PageChrome: ViewModifier {
         content
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 PlayerBar()
+                    // Notes such as "Sıraya eklendi" float just above the bar (no layout change).
+                    .overlay(alignment: .top) {
+                        NoticeToast().alignmentGuide(.top) { $0[.bottom] + 10 }
+                    }
                     .padding(.horizontal, d.v(10, 16))
                     .padding(.top, d.v(4, 6))
                     .padding(.bottom, d.v(8, 12))
             }
             .modifier(ToolbarEdge())
+    }
+}
+
+/// The app's short note (AppModel.notice) in a small capsule.
+private struct NoticeToast: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        ZStack {
+            if let n = app.notice {
+                HStack(spacing: 8) {
+                    Image(systemName: n.icon).foregroundStyle(Color.brand)
+                    Text(n.text).lineLimit(1)
+                }
+                .font(.system(size: 12.5, weight: .medium))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.15), radius: 10, y: 3)
+                .id(n.id)
+                .transition(.opacity.combined(with: .offset(y: 6)))
+            }
+        }
+        .allowsHitTesting(false)
     }
 }
 

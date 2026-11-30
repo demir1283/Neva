@@ -320,9 +320,12 @@ private struct TrailingControls: View {
             if !compact || e.sleepTimer != .off { SleepButton() }
             OutputButton()
             let hasLyrics = LyricsCenter.shared.available(for: e.track?.videoId)
-            ToolbarIconButton(system: "quote.bubble", size: 14, active: hasLyrics && app.isPanelVisible && app.showLyrics,
+            let isSet = hasLyrics && LyricsCenter.shared.hasSetlist
+            let open = app.isPanelVisible && app.showLyrics
+            ToolbarIconButton(system: isSet ? "list.bullet.rectangle" : "quote.bubble", size: 14, active: hasLyrics && open,
                               help: !hasLyrics ? M.t("Bu şarkının sözleri yok", "This song has no lyrics")
-                                  : (app.isPanelVisible && app.showLyrics ? M.t("Şarkı sözlerini gizle", "Hide lyrics") : M.t("Şarkı sözlerini göster", "Show lyrics"))) {
+                                  : isSet ? (open ? M.t("Set listesini gizle", "Hide the set list") : M.t("Set listesini göster", "Show the set list"))
+                                  : (open ? M.t("Şarkı sözlerini gizle", "Hide lyrics") : M.t("Şarkı sözlerini göster", "Show lyrics"))) {
                 app.toggleLyrics()
             }
             .disabled(!hasLyrics)

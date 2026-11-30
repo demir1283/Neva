@@ -64,6 +64,10 @@ final class LyricsCenter {
     private(set) var state: State = .idle
     private(set) var synced: [LyricLine] = []
     private(set) var plain: [String] = []
+    /// A long set's songs (from its chapters, description or comments), shown like lyrics.
+    private(set) var setlist: [SetlistEntry] = []
+    private(set) var setlistSource: String? = nil
+    var hasSetlist: Bool { !setlist.isEmpty }
 
     func available(for id: String?) -> Bool {
         id != nil && id == videoId && state == .available
@@ -79,6 +83,8 @@ final class LyricsCenter {
         videoId = t.videoId
         synced = []
         plain = []
+        setlist = []
+        setlistSource = nil
         state = .loading
         let e = YTMusic.shared
         // Wait for the real duration (it can be 0 for a moment after a track starts).
@@ -89,6 +95,18 @@ final class LyricsCenter {
         let cur = e.track ?? t
         var s: [LyricLine] = []
         var p: [String] = []
+        // A set longer than 15 minutes: its songs, a moment after it starts.
+        if cur.duration >= 15 * 60 {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard !Task.isCancelled, e.track?.videoId == t.videoId else { return }
+            if let list = await e.tracklist(videoId: t.videoId, duration: cur.duration), list.entries.count >= 3 {
+                guard !Task.isCancelled, videoId == t.videoId else { return }
+                setlist = list.entries
+                setlistSource = list.sourceLabel
+                state = .available
+                return
+            }
+        }
         if cur.duration > 0, cur.duration < 15 * 60,
            let lines = await SyncedLyricsService.fetch(videoId: t.videoId, title: cur.title,
                                                       artist: cur.artist, duration: cur.duration) {
@@ -122,7 +140,18 @@ struct LyricsFlow: View {
         let e = app.engine
         let center = LyricsCenter.shared
         Group {
-            if center.videoId == videoId, !center.synced.isEmpty {
+            if center.videoId == videoId, center.hasSetlist {
+                let ticking = e.isPlaying && !e.isLoading && AppActivity.shared.isVisible
+                // Wakes when the next song of the set begins.
+                TimelineView(PlaybackSchedule(position: e.position, date: e.positionDate, running: ticking,
+                                              marks: center.setlist.map { $0.t - 0.25 })) { ctx in
+                    let pos = e.position(at: ctx.date) + 0.25
+                    let current = (center.setlist.lastIndex { $0.t <= pos }) ?? -1
+                    SetlistLines(entries: center.setlist, current: current, source: center.setlistSource,
+                                 fontSize: fontSize) { t in e.seek(to: t) }
+                        .equatable()
+                }
+            } else if center.videoId == videoId, !center.synced.isEmpty {
                 let ticking = e.isPlaying && !e.isLoading && AppActivity.shared.isVisible
                 // Wakes exactly when the next line begins (every few seconds), not 4×/s.
                 TimelineView(PlaybackSchedule(position: e.position, date: e.positionDate, running: ticking,
@@ -204,13 +233,92 @@ private struct SyncedLyricsLines: View, Equatable {
     }
 }
 
+/// A long set's songs, as the lyrics are shown: the one playing bright and kept near the
+/// top, the others dimmer; a click (on the time or the name) plays the set from there.
+private struct SetlistLines: View, Equatable {
+    nonisolated static func == (a: SetlistLines, b: SetlistLines) -> Bool {
+        a.current == b.current && a.fontSize == b.fontSize && a.entries == b.entries && a.source == b.source
+    }
+
+    let entries: [SetlistEntry]
+    let current: Int
+    let source: String?
+    let fontSize: CGFloat
+    let seek: (Double) -> Void
+
+    static func time(_ t: Double) -> String {
+        let s = Int(t)
+        return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
+                         : String(format: "%d:%02d", s / 60, s % 60)
+    }
+
+    var body: some View {
+        let size = (fontSize * 0.78).rounded()
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: size * 0.75) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "list.bullet.rectangle")
+                            .foregroundStyle(Color.brand)
+                        Text(M.t("Set listesi", "Set list"))
+                        Spacer(minLength: 0)
+                    }
+                    .font(.system(size: 12, weight: .bold))
+                    .padding(.top, 8)
+                    ForEach(Array(entries.enumerated()), id: \.offset) { i, e in
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            Text(Self.time(e.t))
+                                .font(.system(size: size * 0.9, weight: .bold).monospacedDigit())
+                                .foregroundStyle(i == current ? Color.brand : Color.secondary)
+                                .frame(minWidth: size * 3.3, alignment: .leading)
+                            Text(e.title)
+                                .font(.system(size: size, weight: .bold))
+                                .foregroundStyle(.primary.opacity(i == current ? 1 : (i < current ? 0.32 : 0.45)))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .scaleEffect(i == current ? 1.0 : 0.97, anchor: .leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                        .onTapGesture { seek(e.t) }
+                        .help(M.t("\(Self.time(e.t)) anına git", "Go to \(Self.time(e.t))"))
+                        .id(i)
+                    }
+                    if let source {
+                        Text(source)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                            .padding(.top, 4)
+                    }
+                    Color.clear.frame(height: 140)
+                }
+                .padding(.horizontal, 18)
+                .animation(.easeInOut(duration: 0.35), value: current)
+            }
+            .scrollIndicators(.never)
+            .mask {
+                LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.06),
+                                       .init(color: .black, location: 0.86), .init(color: .clear, location: 1)],
+                               startPoint: .top, endPoint: .bottom)
+            }
+            .onAppear { proxy.scrollTo(max(current, 0), anchor: SyncedLyricsLines.anchor) }
+            .onChange(of: current) { _, c in
+                withAnimation(.easeInOut(duration: 0.6)) { proxy.scrollTo(max(c, 0), anchor: SyncedLyricsLines.anchor) }
+            }
+        }
+    }
+}
+
 private struct PanelQueueSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(M.t("Sıradaki", "Up Next"))
-                .font(.system(size: 13, weight: .bold))
-                .padding(.horizontal, 18)
-                .padding(.top, 12)
+            HStack {
+                Text(M.t("Sıradaki", "Up Next"))
+                    .font(.system(size: 13, weight: .bold))
+                Spacer()
+                QueueClearButton()
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 12)
             QueuePanel(showCurrent: false)
         }
         .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.primary.opacity(0.05)))
@@ -300,11 +408,15 @@ struct QueuePanel: View {
                             .padding(.top, 10)
                         QueueRow(entry: queue[c], current: true)
                     }
-                    Text(M.t("Sıradaki", "Up Next"))
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 10)
-                        .padding(.top, 14)
+                    HStack {
+                        Text(M.t("Sıradaki", "Up Next"))
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        QueueClearButton()
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.top, 14)
                     ForEach(queue.dropFirst((current ?? -1) + 1), id: \.rowKey) { entry in
                         QueueRow(entry: entry, current: false)
                             .transition(Self.rowTransition)
@@ -319,6 +431,29 @@ struct QueuePanel: View {
     static let rowTransition = AnyTransition.asymmetric(
         insertion: .opacity,
         removal: .move(edge: .trailing).combined(with: .opacity))
+}
+
+/// "Temizle" beside "Sıradaki": empties what comes after the current song.
+struct QueueClearButton: View {
+    @Environment(AppModel.self) private var app
+    @ViewState var hover = false
+
+    var body: some View {
+        if app.engine.hasUpcoming {
+            Button { app.clearQueue() } label: {
+                Text(M.t("Temizle", "Clear"))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(hover ? Color.primary : Color.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(Color.primary.opacity(hover ? 0.1 : 0.05)))
+            }
+            .buttonStyle(.plain)
+            .onHover { hover = $0 }
+            .help(M.t("Sırayı boşalt", "Clear the queue"))
+            .transition(.opacity)
+        }
+    }
 }
 
 struct QueueRow: View {
@@ -353,6 +488,12 @@ struct QueueRow: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 0)
+            if entry.added != nil && !current {
+                Image(systemName: "text.badge.plus")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Color.brand.opacity(0.8))
+                    .help(M.t("Sıraya sen ekledin", "Added by you"))
+            }
             Text(entry.duration)
                 .font(.system(size: 11).monospacedDigit())
                 .foregroundStyle(.secondary)
@@ -366,6 +507,10 @@ struct QueueRow: View {
         .contextMenu {
             if !current {
                 Button(M.t("Çal", "Play")) { app.engine.playQueue(index: entry.index) }
+                Button(M.t("Sıradan Kaldır", "Remove from Queue")) {
+                    withAnimation(.soft) { app.engine.removeFromQueue(index: entry.index) }
+                }
+                Button(M.t("Sırayı Boşalt", "Clear Queue")) { app.clearQueue() }
                 if entry.videoId != nil {
                     Divider()
                     Button(M.t("Bana önerme", "Don't recommend")) { app.notInterested(entry) }

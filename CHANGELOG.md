@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.4.1 — 2026-11-30
+
+Add songs, albums and playlists to the queue; set lists read from more places; a few page fixes.
+
+- **Play Next, Add to Queue, Clear Queue.** Right-click any song, video, episode, album or playlist: "Play Next" puts it right after the current song, "Add to Queue" after the songs added before it (an album or playlist goes in whole); with nothing playing, either one just plays it. Added songs keep the order they were added in (a radio's cleanup and shuffle leave them be) and have a small mark in Up Next; a short note above the player bar says what was added. "Clear Queue" (in the same menu, on Up Next's rows, and the "Clear" button beside Up Next) takes out everything after the current song, and nothing more is filled in after it until something new is played. A song in Up Next can also be taken out on its own ("Remove from Queue").
+- **Set lists for long sets.** For a video longer than 15 minutes, a moment after it starts, the app looks for its set list: YouTube's own chapters, else timestamps in its description, else the top comments ("[12:34] Artist - Song" and the like). If there is one, the lyrics button shows it in the side panel the way lyrics are shown: the song playing now bright and kept in view as the set moves on, and a click on a song (or its time) plays the set from there. Where it was found is said under it. Besides chapters, the chapters panel beside a video counts (not YouTube's guessed key moments); a tracklist written on one line ("0:00 One 3:45 Two…", "One 0:00, Two 3:45…") or with time ranges is read too, and the comments are read a few pages deep (top comments first) until one turns up. A few small requests per set, kept while the app runs.
+- Recommended stations: a one-word name too long for the card (Tomorrowland) is no longer cut in two and shrunk; the name is sized so its longest word fits on one line.
+- **Long descriptions open whole.** An album's or playlist's long description folds after a few lines with a "More" link that opens it whole (and "Less" to fold it back); its text can be selected and copied.
+- **Play counts for every song.** Songs whose count neither the page nor the list on YouTube shows (other artists' songs on an album, such as One Kiss on Live From Mexico) get theirs from their own single's or album's page, or else their own view count on YouTube.
+- **Albums for a playlist's videos.** A playlist's music videos, which its page shows without an album, get their song's album (from the list's play queue, with the page); videos that have none (live recordings, DJ sets) say "Video" there, softly, instead of an empty cell.
+- **Softer album and playlist pages.** The cover's colours now spread softly across the top of album, playlist and podcast pages and fade into the page, as on artist pages; the cover, title and buttons float into place when the page opens.
+
 ## 3.4.0 — 2026-11-27
 
 Artist pages redesigned, open any YouTube Music or YouTube link from the search field, Moods & Genres as cards with their lists' covers, a Plays column, albums, playlists and podcasts saved from their page, and podcasts that open with their covers, dates and lengths.

@@ -21,7 +21,13 @@ struct CollectionView: View {
     @ViewState var askedLengths: Set<String> = []
     /// The same for play counts (playlists' pages have none).
     @ViewState var foundPlays: [String: String] = [:]
+    /// The header's entrance has played (once per visit).
+    @ViewState var headerShown = false
+    /// A long description shown whole ("Devamı").
+    @ViewState var aboutOpen = false
     @ViewState var askedPlays: Set<String> = []
+    /// The same for music videos' albums (rows loaded further down).
+    @ViewState var askedAlbums: Set<String> = []
 
     private var isAlbum: Bool { target.kind == "album" }
     private var isMix: Bool { target.kind == "mix" }
@@ -51,9 +57,17 @@ struct CollectionView: View {
             VStack(alignment: .leading, spacing: 0) {
                 if page != nil {
                     header
+                        .opacity(headerShown ? 1 : 0)
+                        .offset(y: headerShown ? 0 : 12)
                         .padding(.horizontal, d.pad)
-                        .padding(.top, d.v(12, 20))
-                        .padding(.bottom, d.v(14, 24))
+                        .padding(.top, d.v(18, 28))
+                        .padding(.bottom, d.v(16, 26))
+                        // The cover's colours, softly across the top of the page, as on artist pages.
+                        .background(alignment: .top) { CoverWash(url: washCover, tint: washTint) }
+                        .onAppear {
+                            guard !headerShown else { return }
+                            withAnimation(.smooth(duration: 0.7).delay(0.05)) { headerShown = true }
+                        }
                     if tracks.isEmpty {
                         EmptyStateView(systemImage: "music.note.list", title: M.t("Burada henüz şarkı yok", "No songs here yet"))
                     } else {
@@ -165,6 +179,18 @@ struct CollectionView: View {
         return parts.joined(separator: " · ")
     }
 
+    /// What colours the header's wash: the cover, or for a drawn cover its colour.
+    private var washCover: String? {
+        guard !isLiked, target.coverArtist?.isEmpty != false else { return nil }
+        return page?.header?.thumbnail.flatMap { $0.isEmpty ? nil : $0 } ?? target.cover
+    }
+
+    private var washTint: Color? {
+        if isLiked { return .brand }
+        if let artist = target.coverArtist, !artist.isEmpty { return HomePalette.color(for: artist) }
+        return nil
+    }
+
     private var header: some View {
         HStack(alignment: .bottom, spacing: d.v(18, 26)) {
             Group {
@@ -189,7 +215,7 @@ struct CollectionView: View {
                 }
             }
             .frame(width: d.headerArt, height: d.headerArt)
-            .shadow(color: .black.opacity(0.25), radius: d.v(10, 16), y: d.v(5, 8))
+            .shadow(color: .black.opacity(0.3), radius: d.v(14, 22), y: d.v(6, 10))
 
             VStack(alignment: .leading, spacing: d.v(4, 6)) {
                 Text(title)
@@ -209,11 +235,26 @@ struct CollectionView: View {
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.secondary)
                 if let about = page?.header?.description, !about.isEmpty {
-                    Text(about)
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(d.isCompact ? 2 : 3)
-                        .padding(.top, d.v(2, 4))
+                    // Long ones open whole with "Devamı" and fold back with "Daha az".
+                    let long = about.count > (d.isCompact ? 140 : 220) || about.contains("\n")
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(about)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(aboutOpen ? nil : (d.isCompact ? 2 : 3))
+                            .fixedSize(horizontal: false, vertical: aboutOpen)
+                            .textSelection(.enabled)
+                        if long {
+                            Button(aboutOpen ? M.t("Daha az", "Less") : M.t("Devamı", "More")) {
+                                withAnimation(.soft) { aboutOpen.toggle() }
+                            }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Color.brand)
+                        }
+                    }
+                    .frame(maxWidth: 760, alignment: .leading)
+                    .padding(.top, d.v(2, 4))
                 }
                 HStack(spacing: 10) {
                     CapsuleButton(title: isPlayingHere ? M.t("Duraklat", "Pause") : M.t("Çal", "Play"),
@@ -372,6 +413,8 @@ struct CollectionView: View {
         tracks = (main?.items ?? []).filter(\.isTrack)
         continuation = main?.continuation
         page = p
+        // The page's own rows were looked up with it (bridge browse): only later rows are asked.
+        askedAlbums.formUnion(tracks.filter { $0.album == nil }.compactMap(\.videoId))
         fillArtists()
         fillLengths()
         fillPlays()
@@ -382,6 +425,24 @@ struct CollectionView: View {
         guard isAlbum, let artists = page?.header?.artists, !artists.isEmpty else { return }
         for i in tracks.indices where tracks[i].artists.isEmpty && PlayCount.without(tracks[i].subtitle).isEmpty {
             tracks[i].artists = artists
+        }
+    }
+
+    /// Music videos further down a playlist come without an album (the page's first ones get
+    /// theirs with it): from the list's play queue, once per video.
+    private func fillAlbums() {
+        guard !isAlbum, !isMix, !isPodcast, let list = contextPlaylist, list != "LM", list != "SE" else { return }
+        let missing = tracks.filter { $0.album == nil }.compactMap(\.videoId).filter { !askedAlbums.contains($0) }
+        guard !missing.isEmpty else { return }
+        askedAlbums.formUnion(missing)
+        Task {
+            let found = await app.engine.albumsFor(playlistId: list, videoIds: missing)
+            guard !found.isEmpty else { return }
+            withAnimation(.soft) {
+                for i in tracks.indices where tracks[i].album == nil {
+                    if let v = tracks[i].videoId, let a = found[v] { tracks[i].album = a }
+                }
+            }
         }
     }
 
@@ -396,7 +457,11 @@ struct CollectionView: View {
         guard !missing.isEmpty else { return }
         askedPlays.formUnion(missing)
         Task {
-            let found = await app.engine.playCounts(playlistId: list, videoIds: missing)
+            var found = await app.engine.playCounts(playlistId: list, videoIds: missing,
+                                                    albumId: isAlbum ? target.browseId : nil)
+            let why = found.removeValue(forKey: "_why")
+            EngineLog.write("Dinlenme sayıları: \(missing.count) istendi, \(found.count) bulundu"
+                            + (why.map { " — \($0)" } ?? ""))
             guard !found.isEmpty else { return }
             foundPlays.merge(found) { old, _ in old }
             withAnimation(.soft) {
@@ -439,6 +504,7 @@ struct CollectionView: View {
                 let known = Set(tracks.map(\.id))
                 tracks.append(contentsOf: r.items.filter { $0.isTrack && !known.contains($0.id) })
                 continuation = r.continuation == token ? nil : r.continuation
+                fillAlbums()
                 fillArtists()
                 fillLengths()
                 fillPlays()
@@ -490,5 +556,34 @@ private struct ArtistListCover: View {
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .aspectRatio(1, contentMode: .fit)
+    }
+}
+
+/// A page header's soft background: its cover, blurred, spread across the whole width and
+/// fading into the page downwards (or a colour, for a drawn cover).
+private struct CoverWash: View {
+    let url: String?
+    let tint: Color?
+
+    var body: some View {
+        GeometryReader { g in
+            Group {
+                if let url {
+                    Artwork(url: url, cornerRadius: 0, placeholder: "music.note.list")
+                        .frame(width: g.size.width, height: g.size.height)
+                        .clipped()
+                        .blur(radius: 60)
+                        .saturation(1.2)
+                        .opacity(0.5)
+                } else if let tint {
+                    tint.opacity(0.3)
+                }
+            }
+            .mask(LinearGradient(stops: [.init(color: .black, location: 0),
+                                         .init(color: .black.opacity(0.45), location: 0.6),
+                                         .init(color: .clear, location: 1)],
+                                 startPoint: .top, endPoint: .bottom))
+        }
+        .allowsHitTesting(false)
     }
 }

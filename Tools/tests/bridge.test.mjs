@@ -327,3 +327,205 @@ test("an artist's top songs get their lengths from the list's queue when its pag
   const item = r.sections.flatMap((s) => s.items).find((i) => i.videoId === 'aaaaaaaaaaa');
   assert.equal(item.duration, '4:25');
 });
+
+test("a song the list on YouTube shows no count for gets its own view count", async () => {
+  globalThis.window = globalThis;
+  delete globalThis.__ytmusic;
+  globalThis.__nativeHttp = (url, method, headers, body, auth, ok) =>
+    ok(200, JSON.stringify(url.includes('/player') ? { videoDetails: { viewCount: '1612345678' } } : { contents: {} }));
+  globalThis.ytcfg = { get: (k) => loggedIn[k] };
+  (0, eval)(source);
+  const r = JSON.parse(await globalThis.__ytmusic.call('playCounts',
+    JSON.stringify({ playlistId: 'OLAK5uy_album', videoIds: ['aaaaaaaaaaa'] })));
+  assert.match(r.aaaaaaaaaaa, /^1[,.]6\s?(Mr|B)$/);
+});
+
+test("a view count is read from the watch page first", async () => {
+  globalThis.window = globalThis;
+  delete globalThis.__ytmusic;
+  globalThis.__nativeHttp = (url, method, headers, body, auth, ok) => ok(200, JSON.stringify(url.includes('/next')
+    ? { contents: { x: { videoViewCountRenderer: { shortViewCount: { simpleText: '1,6 Mr görüntüleme' } } } } }
+    : { contents: {} }));
+  globalThis.ytcfg = { get: (k) => loggedIn[k] };
+  (0, eval)(source);
+  const r = JSON.parse(await globalThis.__ytmusic.call('playCounts',
+    JSON.stringify({ playlistId: 'OLAK5uy_album', videoIds: ['aaaaaaaaaaa'] })));
+  assert.equal(r.aaaaaaaaaaa, '1,6 Mr');
+});
+
+test("a playlist's music videos get their albums from its queue", async () => {
+  globalThis.window = globalThis;
+  delete globalThis.__ytmusic;
+  const page = { contents: { x: { musicShelfRenderer: { contents: [{ musicResponsiveListItemRenderer: {
+    playlistItemData: { videoId: 'aaaaaaaaaaa' },
+    flexColumns: [{ musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: 'Song' }] } } }] } }] } } } };
+  const albumRun = { text: 'An Album', navigationEndpoint: { browseEndpoint: { browseId: 'MPREb_album',
+    browseEndpointContextSupportedConfigs: { browseEndpointContextMusicConfig: { pageType: 'MUSIC_PAGE_TYPE_ALBUM' } } } } };
+  const queue = { contents: { x: { playlistPanelRenderer: { contents: [
+    { playlistPanelVideoRenderer: { videoId: 'aaaaaaaaaaa', longBylineText: { runs: [{ text: 'Artist' }, { text: ' • ' }, albumRun] } } }] } } } };
+  globalThis.__nativeHttp = (url, method, headers, body, auth, ok) => {
+    if (!url.includes('music.youtube.com')) return ok(200, '{}');
+    ok(200, JSON.stringify(url.includes('/next') ? queue : page));
+  };
+  globalThis.ytcfg = { get: (k) => loggedIn[k] };
+  (0, eval)(source);
+  const r = JSON.parse(await globalThis.__ytmusic.call('browse', JSON.stringify({ browseId: 'VLPLlist' })));
+  assert.deepEqual(r.sections[0].items[0].album, { name: 'An Album', id: 'MPREb_album' });
+});
+
+test("a song's play count comes from its own release's page", async () => {
+  globalThis.window = globalThis;
+  delete globalThis.__ytmusic;
+  const albumRun = { text: 'One Kiss', navigationEndpoint: { browseEndpoint: { browseId: 'MPREb_single',
+    browseEndpointContextSupportedConfigs: { browseEndpointContextMusicConfig: { pageType: 'MUSIC_PAGE_TYPE_ALBUM' } } } } };
+  const queue = { contents: { x: { playlistPanelRenderer: { contents: [
+    { playlistPanelVideoRenderer: { videoId: 'aaaaaaaaaaa', title: { runs: [{ text: 'One Kiss' }] },
+      longBylineText: { runs: [{ text: 'Calvin Harris' }, { text: ' • ' }, albumRun] } } }] } } } };
+  const single = { contents: { x: { musicShelfRenderer: { contents: [{ musicResponsiveListItemRenderer: {
+    playlistItemData: { videoId: 'bbbbbbbbbbb' },
+    flexColumns: [
+      { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: 'One Kiss' }] } } },
+      { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: '1,6 Mr dinlenme' }] } } }] } }] } } } };
+  globalThis.__nativeHttp = (url, method, headers, body, auth, ok) => {
+    if (!url.includes('music.youtube.com')) return ok(200, '{}');
+    ok(200, JSON.stringify(url.includes('/next') ? queue : single));
+  };
+  globalThis.ytcfg = { get: (k) => loggedIn[k] };
+  (0, eval)(source);
+  const r = JSON.parse(await globalThis.__ytmusic.call('playCounts',
+    JSON.stringify({ playlistId: 'OLAK5uy_album', videoIds: ['aaaaaaaaaaa'] })));
+  assert.equal(r.aaaaaaaaaaa, '1,6 Mr');
+});
+
+test("a song on another artist's album gets its count from its artist's page", async () => {
+  globalThis.window = globalThis;
+  delete globalThis.__ytmusic;
+  const run = (name, id, type) => ({ text: name, navigationEndpoint: { browseEndpoint: { browseId: id,
+    browseEndpointContextSupportedConfigs: { browseEndpointContextMusicConfig: { pageType: type } } } } });
+  const queue = { contents: { x: { playlistPanelRenderer: { contents: [
+    { playlistPanelVideoRenderer: { videoId: 'aaaaaaaaaaa', title: { runs: [{ text: 'One Kiss' }] },
+      longBylineText: { runs: [run('Calvin Harris', 'UCcalvin', 'MUSIC_PAGE_TYPE_ARTIST'), { text: ' • ' },
+        run('Live From Mexico', 'MPREb_live', 'MUSIC_PAGE_TYPE_ALBUM')] } } }] } } } };
+  const artist = { contents: { x: { musicShelfRenderer: { contents: [{ musicResponsiveListItemRenderer: {
+    playlistItemData: { videoId: 'aaaaaaaaaaa' },
+    flexColumns: [
+      { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: 'One Kiss' }] } } },
+      { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: '1,6 Mr dinlenme' }] } } }] } }] } } } };
+  const asked = [];
+  globalThis.__nativeHttp = (url, method, headers, body, auth, ok) => {
+    if (!url.includes('music.youtube.com')) return ok(200, '{}');
+    if (url.includes('/next')) return ok(200, JSON.stringify(queue));
+    const b = JSON.parse(body || '{}'); asked.push(b.browseId);
+    ok(200, JSON.stringify(b.browseId === 'UCcalvin' ? artist : { contents: {} }));
+  };
+  globalThis.ytcfg = { get: (k) => loggedIn[k] };
+  (0, eval)(source);
+  const r = JSON.parse(await globalThis.__ytmusic.call('playCounts',
+    JSON.stringify({ playlistId: 'OLAK5uy_live', videoIds: ['aaaaaaaaaaa'], albumId: 'MPREb_live' })));
+  assert.equal(r.aaaaaaaaaaa, '1,6 Mr');
+  assert.ok(!asked.includes('MPREb_live'));
+});
+
+// --- Set lists of long videos.
+
+test('a tracklist is read from timestamped lines in any common form', async () => {
+  const bridge = loadBridge({}, loggedIn);
+  const text = [
+    'Tracklist:',
+    '[00:00] Artbat - Horizon',
+    '04:35 Anyma – Eternity',
+    '3. Tale Of Us | Nova (12:10)',
+    '1:02:33 Mind Against - Walking Away',
+    'Thanks for listening! Follow me at 12:00 every Friday',
+  ].join('\n');
+  const r = JSON.parse(await bridge.call('parseTracklist', JSON.stringify({ text, duration: 5400 })));
+  assert.deepEqual(r.map((e) => e.t), [0, 275, 730, 3753]);
+  assert.deepEqual(r.slice(0, 4).map((e) => e.title),
+    ['Artbat - Horizon', 'Anyma – Eternity', 'Tale Of Us | Nova', 'Mind Against - Walking Away']);
+});
+
+test('fewer than three timestamps is no tracklist', async () => {
+  const bridge = loadBridge({}, loggedIn);
+  const r = JSON.parse(await bridge.call('parseTracklist', JSON.stringify({ text: 'Best part at 12:30\nand 45:00', duration: 3600 })));
+  assert.deepEqual(r, []);
+});
+
+test("a set's YouTube chapters come first", async () => {
+  const ch = (ms, t) => ({ chapterRenderer: { title: { simpleText: t }, timeRangeStartMillis: ms } });
+  const bridge = loadBridge({ playerOverlays: { x: { markersMap: [{ value: { chapters: [ch(0, 'Intro'), ch(300000, 'Second'), ch(900000, 'Third')] } }] } } }, loggedIn);
+  const r = JSON.parse(await bridge.call('tracklist', JSON.stringify({ videoId: 'aaaaaaaaaaa', duration: 3600 })));
+  assert.equal(r.source, 'chapters');
+  assert.deepEqual(r.entries.map((e) => e.t), [0, 300, 900]);
+});
+
+test("a set's tracklist is found in its comments when the description has none", async () => {
+  globalThis.window = globalThis;
+  delete globalThis.__ytmusic;
+  const watch = { contents: { x: { itemSectionRenderer: { sectionIdentifier: 'comment-item-section',
+    contents: [{ continuationItemRenderer: { continuationEndpoint: { continuationCommand: { token: 'comments' } } } }] } } } };
+  const comments = { frameworkUpdates: { entityBatchUpdate: { mutations: [
+    { payload: { commentEntityPayload: { properties: { content: { content: 'great set!' } }, author: { displayName: '@a' } } } },
+    { payload: { commentEntityPayload: { properties: { content: { content: '[0:00] One\n[5:00] Two\n[10:00] Three' } }, author: { displayName: '@b' } } } },
+  ] } } };
+  globalThis.__nativeHttp = (url, method, headers, body, auth, ok) => {
+    const b = JSON.parse(body || '{}');
+    ok(200, JSON.stringify(b.continuation ? comments : watch));
+  };
+  globalThis.ytcfg = { get: (k) => loggedIn[k] };
+  (0, eval)(source);
+  const r = JSON.parse(await globalThis.__ytmusic.call('tracklist', JSON.stringify({ videoId: 'aaaaaaaaaaa', duration: 3600 })));
+  assert.equal(r.source, 'comment:@b');
+  assert.deepEqual(r.entries.map((e) => e.title), ['One', 'Two', 'Three']);
+});
+
+test('a tracklist written on one line, or with time ranges, is split into its songs', async () => {
+  const bridge = loadBridge({}, loggedIn);
+  const inline = JSON.parse(await bridge.call('parseTracklist', JSON.stringify({
+    text: 'Tracklist: 0:00 Artbat - Horizon 4:35 Anyma - Eternity 12:10 Tale Of Us - Nova', duration: 3600 })));
+  assert.deepEqual(inline.map((e) => [e.t, e.title]),
+    [[0, 'Artbat - Horizon'], [275, 'Anyma - Eternity'], [730, 'Tale Of Us - Nova']]);
+  const after = JSON.parse(await bridge.call('parseTracklist', JSON.stringify({
+    text: 'Horizon 0:00, Eternity 4:35, Nova 12:10', duration: 3600 })));
+  assert.deepEqual(after.map((e) => [e.t, e.title]), [[0, 'Horizon'], [275, 'Eternity'], [730, 'Nova']]);
+  const ranges = JSON.parse(await bridge.call('parseTracklist', JSON.stringify({
+    text: '0:00 - 4:35 One\n4:35 - 12:10 Two\n12:10 - 20:00 Three', duration: 3600 })));
+  assert.deepEqual(ranges.map((e) => [e.t, e.title]), [[0, 'One'], [275, 'Two'], [730, 'Three']]);
+});
+
+test("a set's chapters panel counts as chapters, YouTube's guessed key moments don't", async () => {
+  const mk = (t, title) => ({ macroMarkersListItemRenderer: { title: { simpleText: title }, onTap: { watchEndpoint: { startTimeSeconds: t } } } });
+  const panel = (id) => ({ engagementPanelSectionListRenderer: { targetId: id, content: { x: { contents: [mk(0, 'A'), mk(300, 'B'), mk(900, 'C')] } } } });
+  const bridge = loadBridge({ engagementPanels: [panel('engagement-panel-macro-markers-description-chapters')] }, loggedIn);
+  const r = JSON.parse(await bridge.call('tracklist', JSON.stringify({ videoId: 'aaaaaaaaaaa', duration: 3600 })));
+  assert.equal(r.source, 'chapters');
+  assert.deepEqual(r.entries.map((e) => e.title), ['A', 'B', 'C']);
+  const auto = loadBridge({ engagementPanels: [panel('engagement-panel-macro-markers-auto-chapters')] }, loggedIn);
+  const a = JSON.parse(await auto.call('tracklist', JSON.stringify({ videoId: 'aaaaaaaaaaa', duration: 3600 })));
+  assert.equal(a.entries.length, 0);
+});
+
+test("a set's tracklist further down the comments is found on their next pages", async () => {
+  globalThis.window = globalThis;
+  delete globalThis.__ytmusic;
+  const watch = { contents: { x: { itemSectionRenderer: { sectionIdentifier: 'comment-item-section',
+    contents: [{ continuationItemRenderer: { continuationEndpoint: { continuationCommand: { token: 'p1' } } } }] } } } };
+  const comment = (txt, who) => ({ payload: { commentEntityPayload: { properties: { content: { content: txt } }, author: { displayName: who } } } });
+  const page1 = { onResponseReceivedEndpoints: [{ reloadContinuationItemsCommand: { continuationItems: [
+      { commentThreadRenderer: { replies: { commentRepliesRenderer: { contents: [{ continuationItemRenderer: { continuationEndpoint: { continuationCommand: { token: 'replies' } } } }] } } } },
+      { continuationItemRenderer: { continuationEndpoint: { continuationCommand: { token: 'p2' } } } }] } }],
+    frameworkUpdates: { entityBatchUpdate: { mutations: [comment('great set!', '@a')] } } };
+  const page2 = { onResponseReceivedEndpoints: [{ appendContinuationItemsAction: { continuationItems: [] } }],
+    frameworkUpdates: { entityBatchUpdate: { mutations: [comment('0:00 One\n5:00 Two\n10:00 Three', '@c')] } } };
+  const asked = [];
+  globalThis.__nativeHttp = (url, method, headers, body, auth, ok) => {
+    const b = JSON.parse(body || '{}');
+    asked.push(b.continuation || 'watch');
+    ok(200, JSON.stringify(b.continuation === 'p1' ? page1 : b.continuation === 'p2' ? page2 : b.continuation ? {} : watch));
+  };
+  globalThis.ytcfg = { get: (k) => loggedIn[k] };
+  (0, eval)(source);
+  const r = JSON.parse(await globalThis.__ytmusic.call('tracklist', JSON.stringify({ videoId: 'aaaaaaaaaaa', duration: 3600 })));
+  assert.equal(r.source, 'comment:@c');
+  assert.deepEqual(asked, ['watch', 'p1', 'p2']);
+  assert.match(r.why, /2 sayfada 2 yorum/);
+});

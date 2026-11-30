@@ -6,6 +6,33 @@ struct LyricLine: Hashable {
     let text: String
 }
 
+/// One song of a long set and where it starts (seconds).
+struct SetlistEntry: Decodable, Hashable {
+    let t: Double
+    let title: String
+}
+
+/// A long video's set list and where it was found: "chapters" (YouTube's own),
+/// "description", or "comment:<author>".
+struct Setlist: Decodable {
+    let entries: [SetlistEntry]
+    let source: String?
+    /// What was looked at, for the log ("bölüm 0/0, açıklama 812 harf, 2 sayfada 40 yorum").
+    let why: String?
+
+    /// Where it came from, said under the list.
+    var sourceLabel: String? {
+        switch source {
+        case "chapters"?: return M.t("YouTube bölümleri", "YouTube chapters")
+        case "description"?: return M.t("Videonun açıklamasından", "From the video's description")
+        case let s? where s.hasPrefix("comment:"):
+            let who = String(s.dropFirst("comment:".count))
+            return who.isEmpty ? M.t("Bir yorumdan", "From a comment") : M.t("\(who) yorumundan", "From \(who)'s comment")
+        default: return nil
+        }
+    }
+}
+
 /// Time-synced lyrics from LRCLIB (https://lrclib.net), an open lyrics database
 /// (also used by Kaset). YouTube Music's web API only exposes plain lyrics here.
 enum SyncedLyricsService {

@@ -457,24 +457,24 @@ struct StationCard: View {
 
                 VStack(alignment: .leading, spacing: 7) {
                     Text(item.title)
-                        .font(.system(size: side * 0.12, weight: .heavy))
+                        .font(.system(size: titleSize, weight: .heavy))
                         .foregroundStyle(.white)
                         .lineLimit(2)
-                        .minimumScaleFactor(0.6)
+                        .minimumScaleFactor(0.8)
                         .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
                     Capsule().fill(color).frame(width: side * 0.16, height: 3)
                 }
                 .padding(12)
-                .padding(.trailing, 40)
 
                 CardTag(title: M.t("RADYO", "RADIO"), systemImage: "dot.radiowaves.left.and.right")
                     .padding(10)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
+                // Top right, across from the tag, so the name below has the card's full width.
                 if hover {
                     PlayCircle(size: 32) { app.play(item) }
                         .padding(10)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                         .transition(.opacity)
                 }
             }
@@ -493,6 +493,19 @@ struct StationCard: View {
         .scrollAwareHover($hover, animation: .easeOut(duration: 0.15))
         .onTapGesture { app.open(item) }
         .contextMenu { ItemMenu(item: item) }
+    }
+
+    /// The name's size: as large as the card allows, but small enough that its longest
+    /// word fits on one line, so a one-word name ("Tomorrowland") is never cut in two.
+    private var titleSize: CGFloat {
+        let base = side * 0.12
+        let room = side - 24 - 4   // the padding around the name, and a little air
+        let font = NSFont.systemFont(ofSize: base, weight: .heavy)
+        let widest = item.title.split(separator: " ").map {
+            (String($0) as NSString).size(withAttributes: [.font: font]).width
+        }.max() ?? 0
+        guard widest > room, widest > 0 else { return base }
+        return max(base * 0.5, (base * room / widest).rounded(.down))
     }
 }
 

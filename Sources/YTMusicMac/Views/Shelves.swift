@@ -526,10 +526,44 @@ private struct TrackListRows: View {
                 }
             }
         }
+        // Troubleshooting log: which columns of this list are left empty, and how often.
+        // Counted once the list has settled (lengths and play counts arrive a moment later).
+        .task(id: "\(items.count)|\(items.filter { $0.plays != nil }.count)|\(items.filter { $0.duration != nil }.count)|\(artistColumn)|\(third)|\(plays)") {
+            guard EngineLog.enabled else { return }
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !Task.isCancelled else { return }
+            Self.logGaps(items, artist: artistColumn, third: third, plays: plays, time: time)
+        }
         .background(GeometryReader { g in Color.clear.onAppear { width = g.size.width }.onChange(of: g.size.width) { _, w in width = w } })
     }
 
     static func same(_ a: String, _ b: String) -> Bool { TrackListRowsNames.same(a, b) }
+
+    /// Lists already reported (one line per list and column set).
+    @MainActor private static var reported: Set<String> = []
+
+    /// Writes how many rows of a list leave a shown column empty, if any do.
+    @MainActor static func logGaps(_ items: [MediaItem], artist: Bool, third: ThirdColumn, plays: Bool, time: TimeColumn) {
+        let rows = items.filter(\.isTrack)
+        guard !rows.isEmpty else { return }
+        var gaps: [String] = []
+        func count(_ name: String, _ shown: Bool, _ empty: (MediaItem) -> Bool) {
+            guard shown else { return }
+            let missing = rows.filter(empty)
+            if !missing.isEmpty {
+                gaps.append("\(name) \(missing.count) (\(missing.prefix(3).map(\.title).joined(separator: "; ")))")
+            }
+        }
+        count("Sanatçı", artist) { $0.artists.isEmpty && PlayCount.without($0.subtitle).isEmpty }
+        count("Albüm", third == .album) { $0.album == nil && $0.kind != "video" }
+        count("Yayın Tarihi", third == .date) { PlayCount.split($0.subtitle) == nil }
+        count("Dinlenme", plays) { $0.plays == nil }
+        count("Süre", time != .hidden) { $0.duration == nil && $0.releaseYear == nil }
+        guard !gaps.isEmpty else { return }
+        let key = "\(rows.first?.id ?? "")|\(rows.count)|\(gaps)"
+        guard reported.insert(key).inserted else { return }
+        EngineLog.write("Boş hücreler (\(rows.count) satır, ilk: \(rows.first?.title ?? "")): \(gaps.joined(separator: ", "))")
+    }
 
     /// Album pages list play counts ("28 Mn dinlenme") where other lists show artists.
     static func secondColumnTitle(_ items: [MediaItem]) -> String {
@@ -788,6 +822,12 @@ struct TrackRow: View {
                 Group {
                     if let album = item.album {
                         HoverLink(album.name) { app.openAlbum(album.id) }
+                    } else if item.isTrack && item.kind == "video" {
+                        // A video of no album (a live recording, a DJ set): said so, softly.
+                        Text(M.t("Video", "Video"))
+                            .font(.system(size: 13))
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
                     } else {
                         Text("")
                     }

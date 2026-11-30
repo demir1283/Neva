@@ -23,7 +23,7 @@ struct MediaItem: Codable, Identifiable, Hashable {
     let params: String?
     let playlistId: String?
     var artists: [ArtistRef]
-    let album: AlbumRef?
+    var album: AlbumRef?
     var duration: String?
     let explicit: Bool
     let play: String?         // raw YouTube Music endpoint JSON used to start playback
@@ -297,9 +297,13 @@ struct QueueEntry: Codable, Identifiable, Equatable {
     var videoType: String? = nil
     /// The other half of a song / music video pair, when YouTube Music offers one.
     var alt: [QueueEntry]? = nil
+    /// Set on songs the listener put in the queue ("Sıraya Ekle", "Sıradaki Olarak Çal"):
+    /// their own identity in lists (the same song may be in the queue twice). A radio's
+    /// cleanup never moves them.
+    var added: String? = nil
     var id: Int { index }
     /// Identity in lists that animate removals (the index shifts when a row goes).
-    var rowKey: String { videoId ?? "\(index)-\(title)" }
+    var rowKey: String { added ?? videoId ?? "\(index)-\(title)" }
 
     /// "3:45" / "1:02:03" → seconds.
     var seconds: Double {

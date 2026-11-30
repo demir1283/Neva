@@ -166,6 +166,13 @@ enum LibraryLayout: String {
     }
 }
 
+/// A short note above the player bar ("Sıraya eklendi"), gone after a moment.
+struct AppNotice: Equatable {
+    let id = UUID()
+    let text: String
+    let icon: String
+}
+
 /// UI-level state: sidebar selection, navigation stack, side panels, search text.
 @MainActor
 @Observable
@@ -552,6 +559,77 @@ final class AppModel {
     func addCurrentToPlaylist() {
         guard let t = engine.track else { return }
         addToPlaylistTarget = PlaylistTarget(videoId: t.videoId, title: t.title, subtitle: t.artist, thumbnail: t.artwork)
+    }
+
+    // MARK: - Queue
+
+    /// The note shown above the player bar, if any.
+    var notice: AppNotice?
+
+    func showNotice(_ text: String, icon: String) {
+        let n = AppNotice(text: text, icon: icon)
+        withAnimation(.soft) { notice = n }
+        Task {
+            try? await Task.sleep(nanoseconds: 2_400_000_000)
+            if notice?.id == n.id { withAnimation(.soft) { notice = nil } }
+        }
+    }
+
+    /// Songs, episodes, albums and playlists can go into the queue (not artists, radios,
+    /// podcasts as a whole or mood categories).
+    func canQueue(_ item: MediaItem) -> Bool {
+        if item.isTrack { return true }
+        guard !["artist", "artistradio", "podcast", "category"].contains(item.kind) else { return false }
+        return item.play != nil || item.playlistId != nil || item.browseId != nil
+    }
+
+    /// "Sıradaki Olarak Çal" (`next`) / "Sıraya Ekle". With nothing playing it simply plays.
+    func enqueue(_ item: MediaItem, next: Bool) {
+        guard engine.track != nil else { play(item); return }
+        Task {
+            let rows = await queueRows(for: item)
+            guard !rows.isEmpty else {
+                showNotice(M.t("Sıraya eklenemedi", "Couldn't add to the queue"), icon: "exclamationmark.circle")
+                return
+            }
+            withAnimation(.soft) { engine.enqueue(rows, next: next) }
+            let what = rows.count == 1 ? "“\(rows[0].title)”" : M.t("\(rows.count) şarkı", "\(rows.count) songs")
+            if next {
+                showNotice(M.t("\(what) sıradaki olarak çalacak", "\(what) will play next"),
+                           icon: "text.line.first.and.arrowtriangle.forward")
+            } else {
+                showNotice(M.t("\(what) sıraya eklendi", "Added \(what) to the queue"), icon: "text.badge.plus")
+            }
+        }
+    }
+
+    func clearQueue() {
+        withAnimation(.soft) { engine.clearUpcoming() }
+        showNotice(M.t("Sıra boşaltıldı", "Queue cleared"), icon: "xmark.bin")
+    }
+
+    /// The songs behind a card: a song as its own queue describes it (large cover, album),
+    /// keeping the card's title and artists; an album's or playlist's songs.
+    private func queueRows(for item: MediaItem) async -> [QueueEntry] {
+        if let v = item.videoId {
+            var rows = await engine.queueRows(endpoint: watchEndpoint(videoId: v), single: v)
+            if rows.isEmpty {
+                let names = item.artists.map(\.name).joined(separator: ", ")
+                rows = [QueueEntry(index: 0, title: item.title, subtitle: names.isEmpty ? item.subtitle : names,
+                                   duration: item.duration ?? "", thumbnail: item.thumbnail, selected: false,
+                                   videoId: v, endpoint: watchEndpoint(videoId: v),
+                                   artists: item.artists.isEmpty ? nil : item.artists, album: item.album)]
+            }
+            if !item.title.isEmpty { rows[0].title = item.title }
+            if !item.artists.isEmpty { rows[0].artists = item.artists }
+            return rows
+        }
+        var endpoint = item.play ?? item.playlistId.map { watchPlaylistEndpoint($0) }
+        if endpoint == nil, let id = item.browseId, let page = try? await engine.browse(id, params: item.params) {
+            endpoint = page.header?.play ?? page.sections.flatMap(\.items).first(where: { $0.isTrack })?.play
+        }
+        guard let ep = endpoint else { return [] }
+        return await engine.queueRows(endpoint: ep)
     }
 
     func startRadio(_ item: MediaItem) {
