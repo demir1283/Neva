@@ -63,7 +63,7 @@ jobs:
       - name: The embedded bridge matches Tools/bridge.js
         run: |
           ./Tools/gen-bridge.sh
-          git diff --exit-code Sources/YTMusicMac/Engine/BridgeScript.swift \
+          git diff --exit-code Sources/Neva/Engine/BridgeScript.swift \
             || { echo "::error::BridgeScript.swift is out of date: run Tools/gen-bridge.sh (build.sh does) and commit it."; exit 1; }
 
       - name: Build

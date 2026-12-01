@@ -35,7 +35,7 @@ final class NativeCore: @unchecked Sendable {
 
     private func install() {
         ctx.exceptionHandler = { _, error in
-            NSLog("YT Music JS: %@", error?.toString() ?? "?")
+            NSLog("neva JS: %@", error?.toString() ?? "?")
         }
         let session = self.session
         let queue = self.queue
@@ -213,9 +213,14 @@ enum StorageCleanup {
                 try? fm.removeItem(at: item)
             }
         }
-        // Old diagnostics log next to the app.
+        // Old diagnostics logs next to the app: under the app's former name always, under
+        // its name when the log is off.
+        let folder = Bundle.main.bundleURL.deletingLastPathComponent()
+        for old in ["YT Music.log", "YT Music (önceki).log"] {
+            try? fm.removeItem(at: folder.appendingPathComponent(old))
+        }
         if !UserDefaults.standard.bool(forKey: "diagnosticLog") {
-            try? fm.removeItem(at: Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("YT Music.log"))
+            try? fm.removeItem(at: folder.appendingPathComponent("neva.log"))
         }
         // The big saved queue of earlier versions.
         UserDefaults.standard.removeObject(forKey: "lastSession")

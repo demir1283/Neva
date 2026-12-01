@@ -35,7 +35,7 @@ body:
     id: version
     attributes:
       label: Uygulama sürümü / App version
-      description: "YT Music menüsü → YT Music Hakkında / YT Music menu → About YT Music"
+      description: "neva menüsü → neva Hakkında / neva menu → About neva"
       placeholder: "2.5.0"
     validations:
       required: true

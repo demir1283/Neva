@@ -3,12 +3,12 @@ import AppKit
 import WebKit
 
 @main
-struct YTMusicApp: App {
+struct NevaApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     private let model = AppModel.shared
 
     var body: some Scene {
-        Window("YT Music", id: "main") {
+        Window("neva", id: "main") {
             MainWindow()
                 .environment(model)
                 .frame(minWidth: 960, minHeight: 600)
@@ -36,6 +36,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppDelegate.shared = self
+        // Still called "YT Music.app" (installed or updated before the new name): renamed to
+        // neva.app and opened again from there.
+        if AppRename.renameIfNeeded() { return }
         ThemeStore.shared.applyAppearance()
         StorageCleanup.run()
         _ = YTMusic.shared   // start loading YouTube Music right away
@@ -169,7 +172,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func confirmQuit() -> Bool {
         let alert = NSAlert()
-        alert.messageText = M.t("Müzik çalıyor. YT Music'ten çıkılsın mı?", "Music is playing. Quit YT Music?")
+        alert.messageText = M.t("Müzik çalıyor. neva'dan çıkılsın mı?", "Music is playing. Quit neva?")
         alert.informativeText = M.t("Çalan şarkı durur. Bu soruyu Ayarlar → Genel'den kapatabilirsin.",
                                     "The song playing stops. You can turn this question off in Settings → General.")
         alert.addButton(withTitle: M.t("Çık", "Quit"))
@@ -311,13 +314,14 @@ enum M {
     /// Quits the app and opens it again. A small shell waits until this copy has really
     /// quit before opening the app, so two copies are never open at once (and if quitting
     /// were refused, nothing new opens).
+    /// `path`: the app to open instead of this one (after it was moved or renamed).
     @MainActor
-    static func relaunch() {
+    static func relaunch(at path: String? = nil) {
         let pid = ProcessInfo.processInfo.processIdentifier
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/bin/sh")
         task.arguments = ["-c", "while /bin/kill -0 \(pid) 2>/dev/null; do /bin/sleep 0.2; done; /usr/bin/open \"$0\"",
-                          Bundle.main.bundlePath]
+                          path ?? Bundle.main.bundlePath]
         do { try task.run() } catch { return }
         // macOS doesn't quit while a sheet is open on a window: close Settings first.
         AppModel.shared.showSettings = false

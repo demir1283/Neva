@@ -9,7 +9,7 @@ import Observation
 /// installed:
 /// - Built from source (build.sh records the folder): `git pull --ff-only`, then
 ///   `./build.sh` — which quits this copy and opens the new one.
-/// - From the .dmg: the release's `YT-Music.dmg` is downloaded, its app copied over this
+/// - From the .dmg: the release's `neva.dmg` is downloaded, its app put in place of this
 ///   one, and the app opens again. Downloaded by the app itself, it isn't quarantined, so
 ///   macOS doesn't ask again.
 @MainActor @Observable
@@ -24,11 +24,14 @@ final class Updater {
         var dmg: URL? = nil
     }
 
-    /// The disk image attached to a release (GitHub's `assets`), by its fixed name.
-    nonisolated static let dmgName = "YT-Music.dmg"
+    /// The disk image attached to a release (GitHub's `assets`), by its fixed name; the
+    /// one under the app's former name (YT-Music.dmg) only when there is no other.
+    nonisolated static let dmgName = "neva.dmg"
+    nonisolated static let oldDmgName = "YT-Music.dmg"
     nonisolated static func dmgAsset(in release: [String: Any]) -> URL? {
         let assets = release["assets"] as? [[String: Any]] ?? []
-        return assets.first { ($0["name"] as? String) == dmgName }
+        let named = { (name: String) in assets.first { ($0["name"] as? String) == name } }
+        return (named(dmgName) ?? named(oldDmgName))
             .flatMap { $0["browser_download_url"] as? String }
             .flatMap(URL.init(string:))
     }
@@ -54,7 +57,7 @@ final class Updater {
         case none, checking, upToDate, failed
     }
 
-    static let repo = "demir1283/yt-music-macos"
+    static let repo = "demir1283/neva"
     static let releasesPage = URL(string: "https://github.com/\(repo)/releases")!
 
     private(set) var available: Release?
@@ -123,7 +126,7 @@ final class Updater {
         if manual { checkState = .checking }
         var request = URLRequest(url: URL(string: "https://api.github.com/repos/\(Self.repo)/releases/latest")!)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue("YTMusicMac/\(Self.current)", forHTTPHeaderField: "User-Agent")
+        request.setValue("neva/\(Self.current)", forHTTPHeaderField: "User-Agent")
         request.timeoutInterval = 20
         let session = URLSession(configuration: .ephemeral)
         defer { session.finishTasksAndInvalidate() }
@@ -167,7 +170,7 @@ final class Updater {
                 alert.messageText = M.t("GitHub'a ulaşılamadı", "Couldn't reach GitHub")
                 alert.informativeText = M.t("Bağlantını denetleyip biraz sonra yeniden dene.", "Check your connection and try again in a little while.")
             } else {
-                alert.messageText = M.t("YT Music güncel", "YT Music is up to date")
+                alert.messageText = M.t("neva güncel", "neva is up to date")
                 alert.informativeText = M.t("\(Self.current) en son sürüm.", "\(Self.current) is the latest version.")
             }
             alert.runModal()
@@ -257,12 +260,12 @@ final class Updater {
         Task {
             do {
                 var request = URLRequest(url: dmg)
-                request.setValue("YTMusicMac/\(Self.current)", forHTTPHeaderField: "User-Agent")
+                request.setValue("neva/\(Self.current)", forHTTPHeaderField: "User-Agent")
                 let (file, response) = try await URLSession.shared.download(for: request, delegate: DownloadProgress())
                 guard (response as? HTTPURLResponse)?.statusCode == 200 else {
                     throw UpdateError(errorDescription: M.t("Disk görüntüsü indirilemedi.", "The disk image couldn't be downloaded."))
                 }
-                let image = FileManager.default.temporaryDirectory.appendingPathComponent("YT-Music-update.dmg")
+                let image = FileManager.default.temporaryDirectory.appendingPathComponent("neva-update.dmg")
                 try? FileManager.default.removeItem(at: image)
                 try FileManager.default.moveItem(at: file, to: image)
                 phase = .updating(0.9)
@@ -270,7 +273,9 @@ final class Updater {
                 try? FileManager.default.removeItem(at: image)
                 EngineLog.write("Güncelleme kuruldu (dmg)\(output.isEmpty ? "" : ": " + output.suffix(200))")
                 phase = .restarting
-                M.relaunch()
+                // The app opens from where it was put (its name may have changed).
+                let installed = output.components(separatedBy: "\n").last { $0.hasPrefix("kuruldu: ") }
+                M.relaunch(at: installed.map { String($0.dropFirst("kuruldu: ".count)) })
             } catch {
                 phase = .failed(error.localizedDescription)
                 EngineLog.write("Güncelleme başarısız (dmg): \(error.localizedDescription)")
@@ -279,24 +284,31 @@ final class Updater {
     }
 
     /// Mounts the image, copies its app next to `target` and swaps the two (a rename on the
-    /// same disk, so this copy is never half replaced), then unmounts.
+    /// same disk, so this copy is never half replaced), then unmounts. The image's app is
+    /// neva.app, or one named like `target`, or else the first app in it; put in under its
+    /// own name, so a copy under an older name gives way to it. Prints "kuruldu: <path>".
     private nonisolated static func install(image: URL, over target: URL) async throws -> String {
         let script = """
         set -e
         IMAGE="$0"; TARGET="$1"
         DIR="$(dirname "$TARGET")"; NAME="$(basename "$TARGET")"
-        MNT="$(mktemp -d /tmp/ytmusic-update.XXXXXX)"
+        MNT="$(mktemp -d /tmp/neva-update.XXXXXX)"
         hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$MNT" "$IMAGE" >/dev/null
         trap 'hdiutil detach "$MNT" -quiet >/dev/null 2>&1 || true; rmdir "$MNT" 2>/dev/null || true' EXIT
-        [ -d "$MNT/$NAME" ] || { echo "Disk görüntüsünde $NAME yok"; exit 3; }
-        rm -rf "$DIR/.$NAME.new" "$DIR/.$NAME.old"
-        ditto "$MNT/$NAME" "$DIR/.$NAME.new"
-        codesign --verify "$DIR/.$NAME.new"
-        mv "$TARGET" "$DIR/.$NAME.old"
-        mv "$DIR/.$NAME.new" "$TARGET"
-        rm -rf "$DIR/.$NAME.old"
-        xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null || true
-        echo "kuruldu: $TARGET"
+        APP=""
+        for c in "neva.app" "$NAME"; do [ -d "$MNT/$c" ] && { APP="$c"; break; }; done
+        [ -n "$APP" ] || APP="$(cd "$MNT" && ls -d *.app 2>/dev/null | head -1)"
+        [ -n "$APP" ] || { echo "Disk görüntüsünde uygulama yok"; exit 3; }
+        NEW="$DIR/$APP"
+        rm -rf "$DIR/.$APP.new" "$DIR/.$APP.old"
+        ditto "$MNT/$APP" "$DIR/.$APP.new"
+        codesign --verify "$DIR/.$APP.new"
+        [ -e "$NEW" ] && mv "$NEW" "$DIR/.$APP.old"
+        mv "$DIR/.$APP.new" "$NEW"
+        rm -rf "$DIR/.$APP.old"
+        [ "$TARGET" != "$NEW" ] && rm -rf "$TARGET"
+        xattr -dr com.apple.quarantine "$NEW" 2>/dev/null || true
+        echo "kuruldu: $NEW"
         """
         return try await withCheckedThrowingContinuation { continuation in
             let task = Process()

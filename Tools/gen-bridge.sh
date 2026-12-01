@@ -1,11 +1,11 @@
 #!/bin/bash
-# Writes Sources/YTMusicMac/Engine/BridgeScript.swift from Tools/bridge.js, the readable
+# Writes Sources/Neva/Engine/BridgeScript.swift from Tools/bridge.js, the readable
 # source of the script the app runs. build.sh calls it before every build, and GitHub
 # Actions checks that the committed copy matches. Edit bridge.js, never the Swift copy.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 SRC="Tools/bridge.js"
-OUT="Sources/YTMusicMac/Engine/BridgeScript.swift"
+OUT="Sources/Neva/Engine/BridgeScript.swift"
 
 if grep -q '"""#' "$SRC"; then
   echo "bridge.js contains \"\"\"# and can't be embedded in a Swift raw string." >&2

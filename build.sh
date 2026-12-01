@@ -1,17 +1,22 @@
 #!/bin/bash
-# Builds "YT Music.app" next to this script.
+# Builds "neva.app" next to this script.
 #   ./build.sh            → release build
-#   ./build.sh --install  → also copies it to /Applications
-#   ./build.sh --package  → a universal build (Apple Silicon + Intel) in dist/YT-Music.dmg,
-#                           for GitHub Releases (needs Xcode; the release workflow runs it)
+#   ./build.sh --install  → also copies it to /Applications (and takes away an older
+#                           "YT Music.app", the app's former name)
+#   ./build.sh --package  → a universal build (Apple Silicon + Intel) in dist/neva.dmg, for
+#                           GitHub Releases (needs Xcode; the release workflow runs it), and
+#                           dist/YT-Music.dmg for copies still called YT Music (see below)
 set -euo pipefail
 cd "$(dirname "$0")"
 
-APP_NAME="YTMusicMac"            # SwiftPM product / executable name
-DISPLAY_NAME="YT Music"      # name shown in Finder, Dock and the menu bar
+APP_NAME="Neva"                  # SwiftPM product / executable name
+DISPLAY_NAME="neva"              # name shown in Finder, Dock and the menu bar (always lower case)
+# Kept from the app's former name (YT Music): settings, sign-in and listening history are
+# stored under it, so they stay where they are.
 BUNDLE_ID="io.github.demir1283.ytmusic"
 APP="$DISPLAY_NAME.app"
-VERSION="3.4.1"                  # shown in "About YT Music"
+OLD_APP="YT Music.app"           # the app's former name
+VERSION="3.4.1"                  # shown in "About neva"
 BUILD_NUMBER="2"
 MODE="${1:-}"
 
@@ -119,6 +124,7 @@ PLIST
 if [ "$MODE" != "--package" ]; then
   osascript -e "tell application id \"$BUNDLE_ID\" to quit" >/dev/null 2>&1 || true
   pkill -x "$APP_NAME" >/dev/null 2>&1 || true
+  pkill -x YTMusicMac >/dev/null 2>&1 || true   # a copy from before the new name
   sleep 1
 fi
 
@@ -127,24 +133,32 @@ codesign --force --deep --sign - "$APP" >/dev/null
 
 if [ "$MODE" = "--package" ]; then
   # The disk image: the app and a link to Applications to drag it onto.
-  echo "▸ Disk görüntüsü hazırlanıyor…"
+  echo "▸ Disk görüntüleri hazırlanıyor…"
   rm -rf dist
-  mkdir -p dist/dmg
-  ditto "$APP" "dist/dmg/$APP"
-  ln -s /Applications dist/dmg/Applications
+  # One image: the app (under the name given) and a link to Applications to drag it onto.
   # hdiutil now and then finds the disk busy on build machines ("Resource busy"): a few
   # more tries, a little apart, before giving up.
-  for try in 1 2 3 4 5; do
-    if hdiutil create -volname "$DISPLAY_NAME" -srcfolder dist/dmg -ov -format UDZO -fs HFS+ dist/YT-Music.dmg >/dev/null; then
-      break
-    fi
-    if [ "$try" = 5 ]; then echo "✗ Disk görüntüsü oluşturulamadı" >&2; exit 1; fi
-    echo "  hdiutil başarısız ($try. deneme), tekrar deneniyor…"
-    sleep $((try * 5))
-  done
-  rm -rf dist/dmg
+  make_dmg() {   # make_dmg <app name inside> <image file>
+    mkdir -p dist/dmg
+    ditto "$APP" "dist/dmg/$1"
+    ln -s /Applications dist/dmg/Applications
+    for try in 1 2 3 4 5; do
+      if hdiutil create -volname "$DISPLAY_NAME" -srcfolder dist/dmg -ov -format UDZO -fs HFS+ "$2" >/dev/null; then
+        break
+      fi
+      if [ "$try" = 5 ]; then echo "✗ Disk görüntüsü oluşturulamadı ($2)" >&2; exit 1; fi
+      echo "  hdiutil başarısız ($try. deneme), tekrar deneniyor…"
+      sleep $((try * 5))
+    done
+    rm -rf dist/dmg
+  }
+  make_dmg "$APP" dist/neva.dmg
+  # For copies still called YT Music: their updater looks for YT-Music.dmg with a
+  # "YT Music.app" in it. The same app, under that name; it renames itself to neva.app
+  # the first time it opens (AppRename).
+  make_dmg "$OLD_APP" dist/YT-Music.dmg
   lipo -archs "$APP/Contents/MacOS/$APP_NAME"
-  echo "✓ Hazır: $(pwd)/dist/YT-Music.dmg ($(du -h dist/YT-Music.dmg | cut -f1))"
+  echo "✓ Hazır: $(pwd)/dist/neva.dmg ($(du -h dist/neva.dmg | cut -f1)), geçiş için dist/YT-Music.dmg"
   exit 0
 fi
 
@@ -153,6 +167,11 @@ if [ "${1:-}" = "--install" ]; then
   rm -rf "/Applications/$APP"
   cp -R "$APP" /Applications/
   FINAL="/Applications/$APP"
+  # The app under its former name goes (its settings and sign-in stay: same bundle id).
+  if [ -d "/Applications/$OLD_APP" ]; then
+    echo "  (eski ad kaldırılıyor: /Applications/$OLD_APP)"
+    rm -rf "/Applications/$OLD_APP"
+  fi
 else
   FINAL="$(pwd)/$APP"
 fi

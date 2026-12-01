@@ -1,5 +1,5 @@
 import XCTest
-@testable import YTMusicMac
+@testable import Neva
 
 /// Which version is newer (the update check).
 final class VersionTests: XCTestCase {
@@ -248,6 +248,14 @@ final class ReleaseAssetTests: XCTestCase {
             ["name": "YT-Music.dmg", "browser_download_url": "https://github.com/o/r/releases/download/v3.2.0/YT-Music.dmg"],
         ]]
         XCTAssertEqual(Updater.dmgAsset(in: release)?.lastPathComponent, "YT-Music.dmg")
+    }
+
+    func testTheNewNameComesBeforeTheFormerOne() {
+        let release: [String: Any] = ["assets": [
+            ["name": "YT-Music.dmg", "browser_download_url": "https://github.com/o/r/releases/download/v3.5.0/YT-Music.dmg"],
+            ["name": "neva.dmg", "browser_download_url": "https://github.com/o/r/releases/download/v3.5.0/neva.dmg"],
+        ]]
+        XCTAssertEqual(Updater.dmgAsset(in: release)?.lastPathComponent, "neva.dmg")
     }
 
     func testAReleaseWithoutOneHasNone() {

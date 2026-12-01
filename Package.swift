@@ -2,12 +2,12 @@
 import PackageDescription
 
 let package = Package(
-    name: "yt-music-macos",
+    name: "neva",
     platforms: [.macOS(.v14)],
     targets: [
         .executableTarget(
-            name: "YTMusicMac",
-            path: "Sources/YTMusicMac",
+            name: "Neva",
+            path: "Sources/Neva",
             linkerSettings: [
                 .linkedFramework("WebKit"),
                 .linkedFramework("MediaPlayer"),
@@ -18,9 +18,9 @@ let package = Package(
         // `swift test`: the app's pure logic (no network, no window). Run by GitHub
         // Actions on every push; locally it needs Xcode's test tools.
         .testTarget(
-            name: "YTMusicMacTests",
-            dependencies: ["YTMusicMac"],
-            path: "Tests/YTMusicMacTests"
+            name: "NevaTests",
+            dependencies: ["Neva"],
+            path: "Tests/NevaTests"
         ),
     ]
 )
