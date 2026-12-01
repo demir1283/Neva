@@ -794,12 +794,8 @@ enum BridgeScript {
     const message = text(n.shortMessage);
     const sep = message.indexOf(': ');
     const age = text(n.sentTimeText);
-    // Temporary diagnosis (the bell's entries vs. the uploads): the video behind any kind,
-    // and the shape of its address ("reel", "/shorts/", "/watch").
-    const anyVideo = videoId || ep.reelWatchEndpoint?.videoId || (url.match(/\/shorts\/([\w-]{11})/) || [])[1] || null;
-    const shape = ep.reelWatchEndpoint ? 'reel' : (url.split('?')[0].replace(/[\w-]{11}$/, '').slice(0, 24) || Object.keys(ep).filter((k) => /Endpoint$/.test(k))[0] || '?');
     return {
-      kind, videoId: kind === 'video' ? videoId : null, anyVideo, shape,
+      kind, videoId: kind === 'video' ? videoId : null,
       title: sep > 0 ? message.slice(sep + 2) : message, lead: sep > 0 ? message.slice(0, sep) : '',
       ageDays: ageDays(age), ageText: age, read: !!n.read,
       thumbnail: bestThumb(n.videoThumbnail, 720), avatar: bestThumb(n.thumbnail, 176),

@@ -16,7 +16,7 @@ DISPLAY_NAME="neva"              # name shown in Finder, Dock and the menu bar (
 BUNDLE_ID="io.github.demir1283.ytmusic"
 APP="$DISPLAY_NAME.app"
 OLD_APP="YT Music.app"           # the app's former name
-VERSION="3.4.1"                  # shown in "About neva"
+VERSION="3.5.0"                  # shown in "About neva"
 BUILD_NUMBER="2"
 MODE="${1:-}"
 

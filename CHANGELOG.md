@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 3.5.0 — 2026-12-01
+
+The app is called neva now; Picked for you as a showcase in its artist's tones; smooth lines that cost nothing; set lists from 1001Tracklists; a softer Up Next; and a search that comes back from any page.
 
 - **The app is called neva now** (always in lower case): in the Dock, Finder, the menu bar, its window, "About neva" and its messages; the app is neva.app, the disk image neva.dmg, the diagnostic log neva.log, and the project lives at github.com/demir1283/neva (the old address leads there). Nothing to do when updating: settings, sign-in, listening history and hidden items stay as they were (the app keeps its identity on macOS), and a copy still called YT Music updates as before, renames itself to neva.app the first time it opens and opens again. The release has a YT-Music.dmg next to neva.dmg for those copies.
 - For contributors: the Swift package, target and folders are named Neva (Sources/Neva, Tests/NevaTests); the in-app updater installs whatever app the disk image holds under that app's own name, and opens it from there.

@@ -471,49 +471,10 @@ enum PersonalHome {
             item.unread = unread.contains(v) ? true : nil
             return item
         }
-        traceNotifications(engine, notes, uploads: uploads, artistIds: artistIds, heardIds: heardIds,
-                           listed: Set(items.compactMap(\.videoId)))
         EngineLog.write("Bildirimler: \(recent.count) yükleme (son \(notificationDays) gün), \(lookups.count) kanal sorgusu "
                         + "(\(answered) yanıt), müzik olmayan \(notMusic), rafta \(items.count); "
                         + "\(artistIds.count) sanatçı, \(heardIds.count) dinlenen kanal")
         return items
-    }
-
-    /// Temporary diagnosis: what became of each of the bell's notifications (its kind, the
-    /// shape of its address, and whether its video is in the uploads, too short, too old,
-    /// from a channel not counted as music, or listed). Written once per account per launch.
-    @MainActor private static var traced = false
-    @MainActor private static func traceNotifications(_ engine: YTMusic, _ notes: [YouTubeNotification], uploads: [YouTubeVideo],
-                                                      artistIds: Set<String>, heardIds: Set<String>, listed: Set<String>) {
-        guard !traced, !notes.isEmpty else { return }
-        traced = true
-        var byVideo: [String: YouTubeVideo] = [:]
-        for u in uploads { if let v = u.item.videoId, byVideo[v] == nil { byVideo[v] = u } }
-        var counts: [String: Int] = [:]
-        var lines: [String] = []
-        for n in notes {
-            let fate: String
-            if let v = n.anyVideo, listed.contains(v) {
-                fate = "listede"
-            } else if let v = n.anyVideo, let u = byVideo[v] {
-                if u.mix { fate = "mix" }
-                else if u.seconds < 60 { fate = "kısa (\(Int(u.seconds)) sn)" }
-                else if (u.ageDays ?? 0) > Double(notificationDays) { fate = "eski" }
-                else if let c = u.channelId {
-                    let music = artistIds.contains(c) || heardIds.contains(c) ? true : engine.musicChannels[c]
-                    fate = music == false ? "kanal müzik sayılmadı" : (music == nil ? "kanal kararsız" : "listede değil (?)")
-                } else { fate = "kanal yok" }
-            } else {
-                fate = n.anyVideo == nil ? "videosuz" : "akışta yok"
-            }
-            counts["\(n.kind)/\(fate)", default: 0] += 1
-            if lines.count < 30 {
-                let age = n.ageDays.map { String(format: "%.1f g", $0) } ?? n.ageText
-                lines.append("\(n.kind)[\(n.shape ?? "?")] \(age) \(n.lead) — \(n.title.prefix(48)) → \(fate)")
-            }
-        }
-        EngineLog.write("Zil teşhisi: \(counts.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))")
-        for line in lines { EngineLog.write("  zil: \(line)") }
     }
 
     /// "Bugün", "Dün", "3 gün önce".
