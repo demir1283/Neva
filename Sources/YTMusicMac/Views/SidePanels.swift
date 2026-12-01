@@ -454,13 +454,18 @@ struct QueuePanel: View {
                 }
             }
             .padding(8)
+            // When a song starts (or one is taken out) the list changes as one soft movement:
+            // the song leaving rises and fades, the ones below glide up into its place.
+            .animation(.smooth(duration: 0.5), value: queue.map(\.rowKey))
+            .animation(.smooth(duration: 0.5), value: current)
         }
     }
 
-    /// A song taken out slides away; the rest close the gap.
+    /// The song that starts rises out of "Sıradaki" and fades (towards "Şu an çalıyor"); a
+    /// song added comes in softly.
     static let rowTransition = AnyTransition.asymmetric(
-        insertion: .opacity,
-        removal: .move(edge: .trailing).combined(with: .opacity))
+        insertion: .opacity.combined(with: .offset(y: 8)),
+        removal: .opacity.combined(with: .offset(y: -14)).combined(with: .scale(scale: 0.96, anchor: .top)))
 }
 
 /// "Temizle" beside "Sıradaki": empties what comes after the current song.

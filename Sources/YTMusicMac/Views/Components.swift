@@ -334,6 +334,115 @@ struct Artwork: View {
     }
 }
 
+/// A thin line that fills from left to right, moved by Core Animation: told where it stands
+/// at a moment and how fast it fills, the system's compositor moves it (the app does no work
+/// per frame, in front or behind other windows). It is set up again only when where it
+/// stands or how fast it fills changes (a seek, a pause, a new song).
+struct FlowLine: NSViewRepresentable {
+    /// The filled part (0…1) at `at`.
+    let fraction: Double
+    let at: Date
+    /// The filled part gained per second (0: still).
+    let rate: Double
+    let track: NSColor
+    let fill: NSColor
+    var rounded = true
+
+    func makeNSView(context: Context) -> FlowLineView { FlowLineView() }
+
+    func updateNSView(_ view: FlowLineView, context: Context) {
+        view.configure(FlowLineView.Motion(fraction: fraction, at: at, rate: rate),
+                       track: track, fill: fill, rounded: rounded)
+    }
+}
+
+final class FlowLineView: NSView {
+    struct Motion: Equatable {
+        var fraction: Double
+        var at: Date
+        var rate: Double
+    }
+
+    private let trackLayer = CALayer()
+    private let fillLayer = CALayer()
+    private var motion = Motion(fraction: 0, at: .distantPast, rate: 0)
+    private var trackColor = NSColor.clear
+    private var fillColor = NSColor.clear
+    private var rounded = true
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        fillLayer.anchorPoint = CGPoint(x: 0, y: 0.5)
+        let still: [String: CAAction] = ["bounds": NSNull(), "position": NSNull(), "backgroundColor": NSNull(),
+                                         "cornerRadius": NSNull()]
+        trackLayer.actions = still
+        fillLayer.actions = still
+        layer?.addSublayer(trackLayer)
+        layer?.addSublayer(fillLayer)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    /// Clicks and drags go to the SwiftUI view around it (the player bar's seek).
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func configure(_ m: Motion, track: NSColor, fill: NSColor, rounded: Bool) {
+        if track != trackColor || fill != fillColor {
+            trackColor = track
+            fillColor = fill
+            applyColors()
+        }
+        guard m != motion || rounded != self.rounded else { return }
+        motion = m
+        self.rounded = rounded
+        restart()
+    }
+
+    override func layout() {
+        super.layout()
+        restart()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyColors()
+    }
+
+    private func applyColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            trackLayer.backgroundColor = trackColor.cgColor
+            fillLayer.backgroundColor = fillColor.cgColor
+        }
+    }
+
+    /// Puts the line where it stands now and, while it fills, hands the rest of the way
+    /// to the compositor as one linear animation to the end.
+    private func restart() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let b = bounds
+        let radius = rounded ? b.height / 2 : 0
+        trackLayer.frame = b
+        trackLayer.cornerRadius = radius
+        fillLayer.cornerRadius = radius
+        fillLayer.removeAnimation(forKey: "flow")
+        let now = min(max(motion.fraction + Date().timeIntervalSince(motion.at) * motion.rate, 0), 1)
+        fillLayer.position = CGPoint(x: 0, y: b.midY)
+        fillLayer.bounds = CGRect(x: 0, y: 0, width: b.width * now, height: b.height)
+        if motion.rate > 0, now < 1, b.width > 0 {
+            let a = CABasicAnimation(keyPath: "bounds.size.width")
+            a.fromValue = b.width * now
+            a.toValue = b.width
+            a.duration = (1 - now) / motion.rate
+            a.timingFunction = CAMediaTimingFunction(name: .linear)
+            fillLayer.bounds.size.width = b.width
+            fillLayer.add(a, forKey: "flow")
+        }
+        CATransaction.commit()
+    }
+}
+
 // MARK: - States
 
 /// Loading previews: see PageSkeleton (Skeletons.swift).

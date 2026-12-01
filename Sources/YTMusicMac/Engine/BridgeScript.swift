@@ -794,8 +794,12 @@ enum BridgeScript {
     const message = text(n.shortMessage);
     const sep = message.indexOf(': ');
     const age = text(n.sentTimeText);
+    // Temporary diagnosis (the bell's entries vs. the uploads): the video behind any kind,
+    // and the shape of its address ("reel", "/shorts/", "/watch").
+    const anyVideo = videoId || ep.reelWatchEndpoint?.videoId || (url.match(/\/shorts\/([\w-]{11})/) || [])[1] || null;
+    const shape = ep.reelWatchEndpoint ? 'reel' : (url.split('?')[0].replace(/[\w-]{11}$/, '').slice(0, 24) || Object.keys(ep).filter((k) => /Endpoint$/.test(k))[0] || '?');
     return {
-      kind, videoId: kind === 'video' ? videoId : null,
+      kind, videoId: kind === 'video' ? videoId : null, anyVideo, shape,
       title: sep > 0 ? message.slice(sep + 2) : message, lead: sep > 0 ? message.slice(0, sep) : '',
       ageDays: ageDays(age), ageText: age, read: !!n.read,
       thumbnail: bestThumb(n.videoThumbnail, 720), avatar: bestThumb(n.thumbnail, 176),
@@ -1384,12 +1388,17 @@ enum BridgeScript {
     // YouTube Music's artist pages often carry only a wide banner, which crops badly.
     async channelPhotos({ ids }) {
       const out = {};
+      const errors = new Map();
       await Promise.all((ids || []).slice(0, 30).map(async (id) => {
         try {
           const r = await webApi('browse', { browseId: id });
           out[id] = channelAvatar(r);
-        } catch (e) { /* left out: the card shows the name alone */ }
+        } catch (e) {
+          // Left out (asked again later); why, for the log.
+          errors.set(e.message, (errors.get(e.message) || 0) + 1);
+        }
       }));
+      if (errors.size) out._why = [...errors].map(([m, n]) => `${n}× ${m}`).join('; ');
       return out;
     },
 

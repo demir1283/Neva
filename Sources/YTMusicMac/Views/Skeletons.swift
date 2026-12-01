@@ -230,24 +230,24 @@ private struct SkelPicksRow: View {
 
     var body: some View {
         let pick = PickDeckSize.card(d.card)
+        let side = PickDeckSize.stationSide(d.card)
         HStack(alignment: .top, spacing: d.v(22, 32)) {
             VStack(alignment: .leading, spacing: d.v(8, 10)) {
                 Bar(width: 150, height: d.sectionTitle * 0.85, radius: 5)
                     .padding(.vertical, d.sectionTitle * 0.12)
-                Bar(width: pick.width, height: pick.height, radius: 12)
-                Color.clear.frame(height: 22)   // the dots under the deck
+                Bar(width: pick.width, height: pick.height, radius: 14)
             }
-            .frame(width: PickDeckSize.width(card: d.card, count: 3), alignment: .leading)
+            .frame(width: pick.width, alignment: .leading)
             VStack(alignment: .leading, spacing: d.v(8, 10)) {
                 Bar(width: 210, height: d.sectionTitle * 0.85, radius: 5)
                     .padding(.vertical, d.sectionTitle * 0.12)
                 HStack(alignment: .top, spacing: d.cardGap) {
                     ForEach(0..<8, id: \.self) { _ in
-                        SkelCard(width: d.card, imageHeight: d.card * StationCard.aspect)
+                        SkelCard(width: side, imageHeight: side * StationCard.aspect)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(height: d.card * StationCard.aspect + d.v(44, 50), alignment: .top)
+                .frame(height: side * StationCard.aspect + PickDeckSize.strip(d), alignment: .top)
                 .clipped()
             }
         }

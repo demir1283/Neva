@@ -118,7 +118,8 @@ struct ShortcutTile: View {
 
 // MARK: - "Senin için seçildi" + stations
 
-/// Left: one pick at a time (it slides to the next every few seconds). Right: artist radios.
+/// Left: one pick at a time, as a showcase (the next one comes every few seconds). Right:
+/// artist radios, as tall as the showcase.
 /// Items of kind "artistradio" are the stations; the rest are the picks.
 struct PicksRow: View {
     let section: Shelf
@@ -131,9 +132,9 @@ struct PicksRow: View {
             if !picks.isEmpty {
                 VStack(alignment: .leading, spacing: d.v(8, 10)) {
                     SectionTitle(title: M.t("Senin için seçildi", "Picked for you"), subtitle: nil)
-                    FeaturedPick(items: picks)
+                    PickShowcase(items: picks)
                 }
-                .frame(width: FeaturedPick.width(card: d.card, count: picks.count), alignment: .leading)
+                .frame(width: PickDeckSize.card(d.card).width, alignment: .leading)
             }
             if !stations.isEmpty {
                 VStack(alignment: .leading, spacing: d.v(8, 10)) {
@@ -147,146 +148,159 @@ struct PicksRow: View {
     }
 }
 
-/// The size of a "Senin için seçildi" card: as tall as a station card, and wider than tall.
+/// The sizes of the "Senin için seçildi" showcase and the stations beside it: the stations
+/// a third larger than the home page's other cards, and the showcase as tall as they are.
 enum PickDeckSize {
-    static let ratio: CGFloat = 1.75
-    /// How far each card behind shows past the one in front.
-    static let peek: CGFloat = 0.1
+    /// How much larger than the home page's other cards.
+    static let scale: CGFloat = 1.35
+    /// The showcase's width to its height.
+    static let ratio: CGFloat = 1.6
 
-    static func card(_ side: CGFloat) -> CGSize {
-        let height = side * StationCard.aspect
+    /// A station card's width (it is `StationCard.aspect` times as tall).
+    static func stationSide(_ card: CGFloat) -> CGFloat { (card * scale).rounded() }
+
+    /// The showcase: exactly as tall as a station card.
+    static func card(_ card: CGFloat) -> CGSize {
+        let height = stationSide(card) * StationCard.aspect
         return CGSize(width: (height * ratio).rounded(), height: height)
     }
 
-    /// The whole deck: the front card and up to two peeking out behind it.
-    static func width(card side: CGFloat, count: Int) -> CGFloat {
-        let w = card(side).width
-        return w + w * peek * CGFloat(max(0, min(count, 3) - 1))
-    }
+    /// The room under the station cards for their names.
+    static func strip(_ d: Density) -> CGFloat { d.v(44, 50) }
 }
 
-/// "Senin için seçildi": a deck of wide cards (the stations' height), the next picks peeking
-/// out behind the front one. Every few seconds the front card steps aside and the next one
-/// comes forward; a card behind comes forward when clicked, the front one opens. A sideways
-/// two-finger swipe moves one pick on or back.
-private struct FeaturedPick: View {
+/// "Senin için seçildi": one wide card at a time, like a cinema's showcase. The artist's
+/// picture drifts slowly closer while it is shown; the next pick fades in over it with its
+/// cover gliding into place. A thin line along the card's bottom edge (as along the player
+/// bar's) fills until the next comes, every eight seconds; while the pointer is over it, or
+/// the app is in the background, it stays, and its line starts over afterwards. Bare
+/// arrows on the card's sides (on hover) or a sideways two-finger swipe move on or back.
+private struct PickShowcase: View {
     let items: [MediaItem]
     @Environment(AppModel.self) private var app
     @Environment(\.density) private var d
     @ViewState var index = 0
     @ViewState var hover = false
+    /// When the current pick's time began to run (nil: it isn't running), for its line.
+    @ViewState var lineFrom: Date? = nil
 
-    private static let interval: UInt64 = 8_000_000_000
-    /// How much smaller each card behind is.
-    private static let shrink: CGFloat = 0.08
-
-    private struct Slot: Identifiable {
-        let depth: Int
-        let item: MediaItem
-        var id: String { item.id }
-    }
-
-    static func width(card: CGFloat, count: Int) -> CGFloat {
-        PickDeckSize.width(card: card, count: count)
-    }
+    static let interval: Double = 8
+    private static let step = Animation.smooth(duration: 0.9)
 
     var body: some View {
         let activity = AppActivity.shared
         let running = items.count > 1 && !hover && activity.isActive && activity.isVisible
         let current = items.isEmpty ? 0 : index % items.count
         let size = PickDeckSize.card(d.card)
-        let slots = (0..<min(3, items.count)).map { Slot(depth: $0, item: items[(current + $0) % items.count]) }
-        VStack(spacing: 6) {
-            ZStack(alignment: .leading) {
-                ForEach(slots) { slot in
-                    DeckCard(item: slot.item, width: size.width, height: size.height, depth: slot.depth,
-                             showsPlay: hover && slot.depth == 0)
-                        .scaleEffect(1 - CGFloat(slot.depth) * Self.shrink, anchor: .trailing)
-                        .offset(x: CGFloat(slot.depth) * size.width * PickDeckSize.peek)
-                        .zIndex(Double(10 - slot.depth))
-                        .transition(.asymmetric(insertion: .opacity,
-                                                removal: .opacity.combined(with: .offset(x: -size.width * 0.25))))
-                        .onTapGesture {
-                            if slot.depth == 0 { app.open(slot.item) } else { bringForward(slot.item) }
-                        }
-                        .contextMenu { ItemMenu(item: slot.item) }
+        VStack(alignment: .leading, spacing: 0) {
+            ZStack {
+                if items.indices.contains(current) {
+                    let item = items[current]
+                    ShowcaseSlide(item: item, width: size.width, height: size.height, showsPlay: hover)
+                        .id(item.id)
+                        .transition(.opacity)
+                        .onTapGesture { app.open(item) }
+                        .contextMenu { ItemMenu(item: item) }
                 }
             }
-            .frame(width: Self.width(card: d.card, count: items.count), height: size.height, alignment: .leading)
-            // The dots sit in their own row under the deck; each one brings its pick forward.
-            if items.count > 1 {
-                HStack(spacing: 0) {
-                    ForEach(0..<items.count, id: \.self) { i in
-                        Button {
-                            withAnimation(Self.step) { index = i }
-                        } label: {
-                            Capsule()
-                                .fill(i == current ? Color.primary : Color.primary.opacity(hover ? 0.45 : 0.3))
-                                .frame(width: i == current ? 16 : 7, height: 7)
-                                .frame(width: 22, height: 22)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .help(M.t("\(i + 1). öneri", "Pick \(i + 1)"))
+            .frame(width: size.width, height: size.height)
+            .overlay(alignment: .bottom) {
+                // The pick's time, flowing along the bottom edge like the player bar's.
+                if items.count > 1 {
+                    FlowLine(fraction: 0, at: lineFrom ?? .distantPast,
+                             rate: lineFrom == nil ? 0 : 1 / Self.interval,
+                             track: NSColor.white.withAlphaComponent(0.14),
+                             fill: NSColor.white.withAlphaComponent(0.7), rounded: false)
+                        .frame(height: 2.5)
+                        .allowsHitTesting(false)
+                }
+            }
+            .overlay {
+                if hover && items.count > 1 {
+                    HStack {
+                        ShowcaseArrow(system: "chevron.left") { go(-1) }
+                        Spacer()
+                        ShowcaseArrow(system: "chevron.right") { go(1) }
                     }
+                    .padding(.horizontal, 8)
+                    .transition(.opacity)
                 }
             }
+            .clipShape(RoundedRectangle(cornerRadius: ShowcaseSlide.radius, style: .continuous))
+            .cardShadow(cornerRadius: ShowcaseSlide.radius, opacity: 0.3, radius: 12, y: 4)
         }
+        .frame(width: size.width, alignment: .leading)
         .scrollAwareHover($hover)
-        .onHorizontalSwipe { delta in
-            guard items.count > 1 else { return }
-            let n = items.count
-            withAnimation(Self.step) { index = ((index % n) + delta + n) % n }
-        }
-        .task(id: running) {
+        .onHorizontalSwipe { delta in go(delta) }
+        // The line under the cover fills while the pick is shown; then the next one comes.
+        .task(id: "\(running)|\(current)|\(items.count)") {
+            lineFrom = nil
             guard running else { return }
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: Self.interval)
-                guard !Task.isCancelled else { return }
-                withAnimation(Self.step) { index = (index % items.count + 1) % items.count }
-            }
+            lineFrom = Date()
+            try? await Task.sleep(nanoseconds: UInt64(Self.interval * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            withAnimation(Self.step) { index = (current + 1) % items.count }
         }
     }
 
-    private static let step = Animation.smooth(duration: 0.6)
-
-    private func bringForward(_ item: MediaItem) {
-        guard let i = items.firstIndex(where: { $0.id == item.id }) else { return }
-        withAnimation(Self.step) { index = i }
+    private func go(_ delta: Int) {
+        guard items.count > 1 else { return }
+        let n = items.count
+        withAnimation(Self.step) { index = ((index % n) + delta + n) % n }
     }
 }
 
-/// One card of the deck, wider than tall. The cover, blurred, colours the whole card; the
-/// artist's own picture fills the left and melts into that colour; the cover itself floats
-/// sharp over the seam. The title and artists sit at the lower left, a "YENİ ÇIKAN" /
-/// "EDİTÖR SEÇİMİ" tag at the top. Without the artist's picture (an editors' playlist) the
-/// cover's colour fills the left too. Cards further back are dimmed.
-private struct DeckCard: View {
+/// A bare chevron on the showcase's side: soft white, brighter on hover.
+private struct ShowcaseArrow: View {
+    let system: String
+    let action: () -> Void
+    @ViewState var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: system)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.white.opacity(hover ? 0.95 : 0.6))
+                .shadow(color: .black.opacity(0.4), radius: 4, y: 1)
+                .frame(width: 30, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressScaleStyle())
+        .onHover { h in withAnimation(.soft) { hover = h } }
+    }
+}
+
+/// One pick of the showcase. The artist's own picture, blurred, colours the whole card; the
+/// picture itself fills the left, drifting slowly closer, and melts into its own tones; the
+/// cover floats sharp at the right, gliding in as the card appears. The title and artists
+/// sit at the lower left, a "YENİ ÇIKAN" / "EDİTÖR SEÇİMİ" tag at the top. Without the
+/// artist's picture (an editors' playlist) the cover, blurred, colours the card instead.
+private struct ShowcaseSlide: View {
     let item: MediaItem
     let width: CGFloat
     let height: CGFloat
-    let depth: Int
     let showsPlay: Bool
     @Environment(AppModel.self) private var app
-    private static let radius: CGFloat = 12
+    @ViewState var shown = false
+    static let radius: CGFloat = 14
 
     var body: some View {
         let official = PersonalHome.isOfficial(item)
-        let cover = (height * 0.56).rounded()
-        // The cover's centre: right of the middle, so it overlaps where the picture fades.
-        let coverX = width * 0.71
+        let cover = (height * 0.52).rounded()
         ZStack(alignment: .topLeading) {
-            // The cover's colours, as a soft field behind everything.
+            // The artist's tones (the cover's, without a picture of them), as a soft field
+            // behind everything.
             Color.black
-            Artwork(url: item.thumbnail, cornerRadius: 0)
+            Artwork(url: item.avatar ?? item.thumbnail, cornerRadius: 0)
                 .frame(width: width, height: height)
                 .scaleEffect(1.35)
-                .blur(radius: 26)
+                .blur(radius: 34)
                 .opacity(0.9)
             Color.black.opacity(0.18)
 
             if let photo = item.avatar {
-                Artwork(url: photo, cornerRadius: 0, placeholder: "person.fill")
+                // Drifting slowly closer, moved by the system's compositor (no work per frame).
+                DriftingArtwork(url: photo, moving: true, style: .closer(seconds: PickShowcase.interval + 2))
                     .frame(width: width * 0.62, height: height)
                     .mask(LinearGradient(stops: [
                         .init(color: .black, location: 0),
@@ -297,53 +311,53 @@ private struct DeckCard: View {
 
             // Under the text, so the name reads on any picture.
             LinearGradient(stops: [
-                .init(color: .clear, location: 0.4),
+                .init(color: .clear, location: 0.42),
                 .init(color: .black.opacity(0.72), location: 1),
             ], startPoint: .top, endPoint: .bottom)
 
-            Artwork(url: item.thumbnail, cornerRadius: 8)
+            Artwork(url: item.thumbnail, cornerRadius: 9)
                 .frame(width: cover, height: cover)
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
                     .strokeBorder(.white.opacity(0.14), lineWidth: 0.5))
-                .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
-                .position(x: coverX, y: height * 0.4)
+                .shadow(color: .black.opacity(0.45), radius: 16, y: 7)
+                .position(x: width * 0.73, y: height * 0.4)
+                .offset(x: shown ? 0 : 34)
+                .opacity(shown ? 1 : 0)
 
-            // Under the cover, across the card (short of the play button).
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(item.title)
-                    .font(.system(size: height * 0.085, weight: .heavy))
+                    .font(.system(size: height * 0.082, weight: .heavy))
                     .foregroundStyle(.white)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
                     .shadow(color: .black.opacity(0.4), radius: 6, y: 2)
                 // Each artist opens their page (the card itself opens the release).
                 ArtistByline(artists: item.artists, fallback: item.bylineText,
-                             font: .system(size: 11.5, weight: .medium), color: .white.opacity(0.82))
+                             font: .system(size: 12.5, weight: .medium), color: .white.opacity(0.82))
             }
-            .padding(12)
-            .frame(width: width - 40, alignment: .leading)
+            .padding(16)
+            .frame(width: width - 56, alignment: .leading)
             .frame(maxHeight: .infinity, alignment: .bottomLeading)
 
             CardTag(title: official ? M.t("EDİTÖR SEÇİMİ", "EDITORS' PICK") : M.t("YENİ ÇIKAN", "NEW"),
                     systemImage: official ? "star" : "sparkles")
-                .padding(10)
+                .padding(12)
 
             if showsPlay {
-                PlayCircle(size: 32) { app.play(item) }
-                    .padding(10)
+                PlayCircle(size: 38) { app.play(item) }
+                    .padding(14)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                     .transition(.opacity)
-            }
-            if depth > 0 {
-                Color.black.opacity(0.2 * Double(depth)).allowsHitTesting(false)
             }
         }
         .frame(width: width, height: height)
         .clipShape(RoundedRectangle(cornerRadius: Self.radius, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: Self.radius, style: .continuous)
             .strokeBorder(.white.opacity(0.08), lineWidth: 0.5))
-        .cardShadow(cornerRadius: Self.radius, opacity: depth == 0 ? 0.3 : 0.16, radius: depth == 0 ? 12 : 6, y: 4)
         .contentShape(RoundedRectangle(cornerRadius: Self.radius, style: .continuous))
+        .onAppear {
+            withAnimation(.smooth(duration: 0.9).delay(0.1)) { shown = true }
+        }
     }
 }
 
@@ -374,7 +388,7 @@ private struct StationsCarousel: View {
     @ViewState var viewport: CGFloat = 0
 
     var body: some View {
-        let side = d.card
+        let side = PickDeckSize.stationSide(d.card)
         let content = CGFloat(stations.count) * side + d.cardGap * CGFloat(max(stations.count - 1, 0)) + d.pad
         let overflows = content > viewport + 1
         let index = position.flatMap { p in stations.firstIndex { $0.id == p } } ?? 0
@@ -389,7 +403,7 @@ private struct StationsCarousel: View {
             .padding(.trailing, d.pad)
         }
         .scrollPosition(id: $position, anchor: .leading)
-        .frame(height: side * StationCard.aspect + d.v(44, 50))
+        .frame(height: side * StationCard.aspect + PickDeckSize.strip(d))
         .background(GeometryReader { g in
             Color.clear
                 .onAppear { viewport = g.size.width }
@@ -621,10 +635,13 @@ private struct SpotlightCard: View {
 struct DriftingArtwork: NSViewRepresentable {
     let url: String?
     let moving: Bool
+    /// `.closer`: once, slowly nearer (the showcase's artist), instead of back and forth.
+    var style: DriftView.Style = .wander
 
     func makeNSView(context: Context) -> DriftView { DriftView() }
 
     func updateNSView(_ view: DriftView, context: Context) {
+        view.style = style
         view.load(url)
         view.moving = moving
     }
@@ -635,6 +652,9 @@ struct DriftingArtwork: NSViewRepresentable {
 }
 
 final class DriftView: NSView {
+    enum Style { case wander, closer(seconds: Double) }
+
+    var style: Style = .wander
     private let imageLayer = CALayer()
     private var url: String?
     private var loadTask: Task<Void, Never>?
@@ -653,6 +673,9 @@ final class DriftView: NSView {
     }
 
     required init?(coder: NSCoder) { nil }
+
+    /// Clicks go to the card around it.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func layout() {
         super.layout()
@@ -679,6 +702,24 @@ final class DriftView: NSView {
     }
 
     private func updateAnimation(restart: Bool) {
+        if case .closer(let seconds) = style {
+            // Once, towards a point left of the middle (where a face usually is); it isn't
+            // undone when the app goes behind (no jump back), and costs nothing meanwhile.
+            if restart { imageLayer.removeAnimation(forKey: "drift") }
+            guard bounds.width > 0, imageLayer.animation(forKey: "drift") == nil else { return }
+            let p = CGPoint(x: -imageLayer.bounds.width * 0.15, y: imageLayer.bounds.height * 0.1)
+            let a = CABasicAnimation(keyPath: "transform")
+            a.fromValue = NSValue(caTransform3D: CATransform3DIdentity)
+            a.toValue = NSValue(caTransform3D: CATransform3DConcat(
+                CATransform3DConcat(CATransform3DMakeTranslation(-p.x, -p.y, 0), CATransform3DMakeScale(1.08, 1.08, 1)),
+                CATransform3DMakeTranslation(p.x, p.y, 0)))
+            a.duration = seconds
+            a.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            a.fillMode = .forwards
+            a.isRemovedOnCompletion = false
+            imageLayer.add(a, forKey: "drift")
+            return
+        }
         if restart || !moving { imageLayer.removeAnimation(forKey: "drift") }
         guard moving, bounds.width > 0, imageLayer.animation(forKey: "drift") == nil else { return }
         let a = CABasicAnimation(keyPath: "transform")

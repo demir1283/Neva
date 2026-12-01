@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 /// Floating glass player capsule at the bottom of the content area.
 struct PlayerBar: View {
@@ -206,26 +207,20 @@ private struct EdgeProgress: View {
 
     var body: some View {
         let e = app.engine
-        let activity = AppActivity.shared
         let duration = e.track?.duration ?? 0
         let thick = hover || scrub != nil
-        // Moves smoothly (half-second steps) while the window is in front, once a second
-        // otherwise; stops while paused or hidden.
-        let ticking = e.isPlaying && !e.isLoading && activity.isVisible && scrub == nil
+        // It flows while the song plays, moved by the system's compositor (FlowLine): set
+        // up again only on a seek, a pause or a new song, never per frame.
+        let running = e.isPlaying && !e.isLoading && scrub == nil && duration > 0
         GeometryReader { g in
             let w = max(1, g.size.width)
-            TimelineView(PlaybackSchedule(position: e.position, date: e.positionDate, running: ticking,
-                                          step: activity.isActive ? 0.5 : 1)) { ctx in
-                let pos = scrub ?? e.position(at: ctx.date)
-                let v = duration > 0 ? min(max(pos / duration, 0), 1) : 0
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.primary.opacity(0.1))
-                    Capsule().fill(Color.primary.opacity(thick ? 0.8 : 0.55))
-                        .frame(width: w * v)
-                }
+            FlowLine(fraction: duration > 0 ? (scrub ?? e.position) / duration : 0,
+                     at: scrub == nil ? e.positionDate : .distantPast,
+                     rate: running ? 1 / duration : 0,
+                     track: NSColor.labelColor.withAlphaComponent(0.1),
+                     fill: NSColor.labelColor.withAlphaComponent(thick ? 0.8 : 0.55))
                 .frame(height: thick ? 5 : 2.5)
                 .frame(maxHeight: .infinity, alignment: .bottom)
-            }
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)

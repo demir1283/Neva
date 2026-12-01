@@ -354,6 +354,9 @@ struct YouTubeNotification: Decodable {
     let read: Bool
     let thumbnail: String?
     let avatar: String?
+    /// Temporary diagnosis: the video behind any kind, and the shape of its address.
+    var anyVideo: String? = nil
+    var shape: String? = nil
 }
 
 struct NotificationFeed: Decodable {

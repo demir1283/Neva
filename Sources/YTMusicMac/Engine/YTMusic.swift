@@ -1775,21 +1775,17 @@ final class YTMusic {
     func channelPhotos(_ ids: [String]) async -> [String: String] {
         let missing = Array(Set(ids.filter { $0.hasPrefix("UC") && channelPhotoCache[$0] == nil }))
         // The script reads 30 channels per call: the rest in further calls, side by side.
-        let batches = stride(from: 0, to: missing.count, by: 30).map { Array(missing[$0..<min($0 + 30, missing.count)]) }
-        let results = await withTaskGroup(of: [String: String?].self) { group in
-            for batch in batches {
-                group.addTask {
-                    do {
-                        return try await self.call("channelPhotos", ["ids": batch], as: [String: String?].self)
-                    } catch {
-                        EngineLog.write("Kanal fotoğrafları alınamadı (\(batch.count)): \(error.localizedDescription)")
-                        return [:]
-                    }
-                }
-            }
-            var all: [[String: String?]] = []
-            for await r in group { all.append(r) }
-            return all
+        var results = await readChannelPhotos(missing)
+        // Channels that couldn't be read (YouTube now and then turns away a burst of them):
+        // once more, a moment later.
+        let read = Set(results.flatMap(\.keys))
+        let unread = missing.filter { !read.contains($0) }
+        if !unread.isEmpty {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            let again = await readChannelPhotos(unread)
+            let readAgain = again.reduce(0) { $0 + $1.count }
+            EngineLog.write("Kanal fotoğrafları yeniden denendi: \(unread.count) kanal, \(readAgain) okundu")
+            results += again
         }
         // Only the channels actually read are kept ("" for one without a picture); one
         // left out (a request that failed, or past the 30) is asked again next time.
@@ -1803,6 +1799,31 @@ final class YTMusic {
         }
         return ids.reduce(into: [:]) { out, id in
             if let url = channelPhotoCache[id], !url.isEmpty { out[id] = url }
+        }
+    }
+
+    /// Channels' pictures, 30 per call, the calls side by side. What the script couldn't read
+    /// is left out, and why is written to the log.
+    private func readChannelPhotos(_ ids: [String]) async -> [[String: String?]] {
+        let batches = stride(from: 0, to: ids.count, by: 30).map { Array(ids[$0..<min($0 + 30, ids.count)]) }
+        return await withTaskGroup(of: [String: String?].self) { group in
+            for batch in batches {
+                group.addTask {
+                    do {
+                        var found = try await self.call("channelPhotos", ["ids": batch], as: [String: String?].self)
+                        if let why = found.removeValue(forKey: "_why") ?? nil {
+                            EngineLog.write("Kanal fotoğrafı okunamadı: \(why)")
+                        }
+                        return found
+                    } catch {
+                        EngineLog.write("Kanal fotoğrafları alınamadı (\(batch.count)): \(error.localizedDescription)")
+                        return [:]
+                    }
+                }
+            }
+            var all: [[String: String?]] = []
+            for await r in group { all.append(r) }
+            return all
         }
     }
 
