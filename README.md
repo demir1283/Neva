@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="docs/icon.png" width="128" height="128" alt="neva app icon">
+  <img src="docs/icon.png" width="128" height="128" alt="Neva app icon">
 </p>
 
-<h1 align="center">neva</h1>
+<h1 align="center">Neva</h1>
 
 <p align="center">
   <b>Your YouTube Music as a native Mac app — with its own home page, its own player and its own design.</b>
@@ -27,7 +27,7 @@
   <a href="#install"><b>Install</b></a> · <a href="#features">Features</a> · <a href="#privacy">Privacy</a> · <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-neva is a YouTube Music client for the Mac, written from scratch in SwiftUI. You sign in with your own account and play your own library and YouTube Music's whole catalogue — but what you see is not YouTube Music's web page in a window. The app decides for itself what goes on the home page, what a radio plays next and what is new for you, from what you listen to on this Mac, and plays it with Apple's own audio player.
+Neva is a YouTube Music client for the Mac, written from scratch in SwiftUI. You sign in with your own account and play your own library and YouTube Music's whole catalogue — but what you see is not YouTube Music's web page in a window. The app decides for itself what goes on the home page, what a radio plays next and what is new for you, from what you listen to on this Mac, and plays it with Apple's own audio player.
 
 > **Unofficial.** Not affiliated with YouTube or Google. “YouTube” and “YouTube Music” are trademarks of Google LLC. You need your own YouTube Music account; Premium unlocks the best audio quality.
 
@@ -99,7 +99,7 @@ No browser and no web player inside: the stream YouTube serves is played as it i
 
 ## What's new
 
-- **3.5 — neva:** the app has a new name, and the same settings, sign-in and history; Picked for you is a showcase in its artist's own colours, beside larger stations on the artists' photos; the player bar's line flows; set lists come from 1001Tracklists too when YouTube has none; the top result glows in its cover's colours.
+- **3.5 — Neva:** the app has a new name, and the same settings, sign-in and history; Picked for you is a showcase in its artist's own colours, beside larger stations on the artists' photos; the player bar's line flows; set lists come from 1001Tracklists too when YouTube has none; the top result glows in its cover's colours.
 - **3.4.1 — Your own queue and set lists:** right-click anything to play it next, add it to the queue or clear the queue; long DJ sets show their set list in the side panel, from YouTube's chapters, the description or the comments, with the song playing now lit up and a click to jump to any song.
 - **3.4 — New artist pages and Moods & Genres with covers:** artist pages whose banner melts softly into the page, with the artist's round photo beside their name; a Plays column on albums and playlists; every mood and genre is a card in its own colour with the covers of its top lists for your region, glowing into the card and fanning out on hover; albums, playlists and podcasts saved to your Library from their own page; any YouTube Music or YouTube link opened from the search field.
 - **3.3 — Grids that fill the screen:** one grid of cards everywhere, with videos at their real size; artist pages with little on them wrap their rows to fill the screen, and "Show More" brings in the rest two rows at a time; a home greeting that changes every ten minutes; a more solid player bar; Turkish and English never mixed.
@@ -113,12 +113,12 @@ The full list is in the [changelog](CHANGELOG.md).
 ## Install
 
 <p>
-  <a href="https://github.com/demir1283/neva/releases/latest/download/neva.dmg"><b>⬇︎ Download neva (.dmg)</b></a> — macOS 14 or later, Apple Silicon and Intel
+  <a href="https://github.com/demir1283/Neva/releases/latest/download/neva.dmg"><b>⬇︎ Download Neva (.dmg)</b></a> — macOS 14 or later, Apple Silicon and Intel
 </p>
 
-1. Open **neva.dmg** and drag **neva** onto **Applications**.
-2. Open neva. The first time, macOS says it can't verify the app — the app isn't signed with a paid Apple developer certificate. Click **Done**.
-3. Open **System Settings → Privacy & Security**, scroll down to **Security** and click **Open Anyway** next to neva, then confirm with your password. This is needed only once.
+1. Open **neva.dmg** and drag **Neva** onto **Applications**.
+2. Open Neva. The first time, macOS says it can't verify the app — the app isn't signed with a paid Apple developer certificate. Click **Done**.
+3. Open **System Settings → Privacy & Security**, scroll down to **Security** and click **Open Anyway** next to Neva, then confirm with your password. This is needed only once.
 4. Click **Sign in** in the sidebar and log in with Google.
 
 ### Updating
@@ -131,8 +131,8 @@ If you'd rather build it yourself (about a minute, no Xcode needed):
 
 ```bash
 xcode-select --install          # once, if the Command Line Tools aren't installed
-git clone https://github.com/demir1283/neva.git
-cd neva
+git clone https://github.com/demir1283/Neva.git
+cd Neva
 ./build.sh --install            # builds the app and copies it to /Applications
 ```
 
@@ -183,15 +183,15 @@ If you edit `Tools/bridge.js`, `./build.sh` (or `Tools/gen-bridge.sh`) writes it
 <summary><b>Troubleshooting</b></summary>
 
 - **Pages stay empty:** use **Reconnect** in the View menu. If YouTube shows a consent page, open YouTube Music in the browser once (⇧⌘Y).
-- **Diagnostic log:** `defaults write io.github.demir1283.ytmusic diagnosticLog -bool true` writes `neva.log` next to the app (the previous session's is kept as `neva (önceki).log`); `defaults delete io.github.demir1283.ytmusic diagnosticLog` turns it off. Read the log before sharing it.
+- **Diagnostic log:** `defaults write io.github.demir1283.ytmusic diagnosticLog -bool true` writes `Neva.log` next to the app (the previous session's is kept as `Neva (önceki).log`); `defaults delete io.github.demir1283.ytmusic diagnosticLog` turns it off. Read the log before sharing it.
 - **Upgrading from 1.0:** sign in once more; settings start fresh.
 </details>
 
 ## Feedback
 
-- **Found a bug or want a feature?** [Open an issue](https://github.com/demir1283/neva/issues/new/choose); there is a short form for each.
-- **A question or an idea?** Use [Discussions](https://github.com/demir1283/neva/discussions).
-- **A security problem?** Report it privately through the [Security tab](https://github.com/demir1283/neva/security/advisories/new), not in a public issue.
+- **Found a bug or want a feature?** [Open an issue](https://github.com/demir1283/Neva/issues/new/choose); there is a short form for each.
+- **A question or an idea?** Use [Discussions](https://github.com/demir1283/Neva/discussions).
+- **A security problem?** Report it privately through the [Security tab](https://github.com/demir1283/Neva/security/advisories/new), not in a public issue.
 
 Turkish and English are both welcome. Never post your account name, cookies or tokens.
 

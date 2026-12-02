@@ -114,14 +114,18 @@ final class NowPlayingBridge {
         let running = state.playing && !state.loading
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: track.title,
-            MPMediaItemPropertyArtist: track.artist,
-            MPMediaItemPropertyAlbumTitle: track.album,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: max(0, state.position),
             MPNowPlayingInfoPropertyPlaybackRate: running ? 1.0 : 0.0,
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
             MPNowPlayingInfoPropertyExternalContentIdentifier: track.videoId,
         ]
+        // Only when known: macOS writes "Artist – Album", and an empty album leaves a lone
+        // dash after the artist (a video without an album).
+        let artist = track.artist.trimmingCharacters(in: .whitespaces)
+        let album = track.album.trimmingCharacters(in: .whitespaces)
+        if !artist.isEmpty { info[MPMediaItemPropertyArtist] = artist }
+        if !album.isEmpty { info[MPMediaItemPropertyAlbumTitle] = album }
         if track.duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = track.duration }
         if state.queueCount > 0 {
             info[MPNowPlayingInfoPropertyPlaybackQueueIndex] = state.queueIndex

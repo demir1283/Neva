@@ -179,19 +179,19 @@ extension SigSolver {
     }
 }
 
-/// Diagnostics go to the system log. A file ("neva.log" next to the app) is written
+/// Diagnostics go to the system log. A file ("Neva.log" next to the app) is written
 /// only while troubleshooting is switched on:
 ///   defaults write io.github.demir1283.ytmusic diagnosticLog -bool true   (off: delete instead of write)
 enum EngineLog {
     static let enabled = UserDefaults.standard.bool(forKey: "diagnosticLog")
     private static let url: URL = Bundle.main.bundleURL.deletingLastPathComponent()
-        .appendingPathComponent("neva.log")
+        .appendingPathComponent("Neva.log")
     /// The session before this one, kept so that a problem isn't lost by restarting.
     private static let previousURL: URL = url.deletingLastPathComponent()
-        .appendingPathComponent("neva (önceki).log")
+        .appendingPathComponent("Neva (önceki).log")
     private static let queue = DispatchQueue(label: "ytmusic.log")
 
-    /// A new session: the last one's log becomes "neva (önceki).log", this one starts empty.
+    /// A new session: the last one's log becomes "Neva (önceki).log", this one starts empty.
     static func reset() {
         guard enabled else { return }
         queue.async {

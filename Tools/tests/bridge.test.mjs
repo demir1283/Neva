@@ -683,3 +683,11 @@ test('a 1001Tracklists list with few times is shown numbered, in its order', asy
   assert.deepEqual(r.entries.map((e) => e.t), [-1, -1, -1, -1]);
   assert.deepEqual(r.entries.map((e) => e.title), ['One - A', 'Two - B', 'Three - C', 'Four - D']);
 });
+
+test("who delivered a song to YouTube is read from its description", async () => {
+  const bridge = loadBridge({}, loggedIn);
+  const d = (t) => bridge.call('distributorOf', JSON.stringify({ text: t })).then(JSON.parse);
+  assert.equal(await d('Provided to YouTube by DistroKid\n\nOrman · Nun Sultan\n\n℗ 2025 Nun Sultan'), 'DistroKid');
+  assert.equal(await d('Provided to YouTube by Eglence Fabrikasi\n\nDöngü · Nun Sultan'), 'Eglence Fabrikasi');
+  assert.equal(await d('Official video. Follow us!'), null);
+});

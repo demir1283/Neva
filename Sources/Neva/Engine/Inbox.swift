@@ -30,6 +30,12 @@ final class Inbox {
 
     private var seen: Set<String>
     private static let seenKey = "inboxSeen"
+    /// The list being made, if any: whoever asks meanwhile (the bell, the home page) waits
+    /// for it instead of making another.
+    @ObservationIgnored private var building: Task<[MediaItem], Never>?
+    /// The engine session (YTMusic.sessionID) the list was made for: a list made before the
+    /// account changed or reconnected is never handed out as this account's.
+    @ObservationIgnored private var builtFor = -1
     private static let interval: UInt64 = 30 * 60 * 1_000_000_000
     @ObservationIgnored private var loop: Task<Void, Never>?
 
@@ -43,25 +49,53 @@ final class Inbox {
             // After the home page has had its turn.
             try? await Task.sleep(nanoseconds: 20_000_000_000)
             while !Task.isCancelled {
-                await self?.refresh()
+                // The home page may have just made it.
+                _ = await self?.latest()
                 try? await Task.sleep(nanoseconds: Self.interval)
             }
         }
     }
 
+    /// Made for this session, five minutes ago at most; an empty list (YouTube didn't answer,
+    /// say) only for a minute, so the next look tries again.
+    private func isFresh(for session: Int) -> Bool {
+        guard builtFor == session, let at = loadedAt else { return false }
+        return Date().timeIntervalSince(at) < (items.isEmpty ? 60 : 5 * 60)
+    }
+
     func refreshIfStale() {
-        if let at = loadedAt, Date().timeIntervalSince(at) < 5 * 60 { return }
+        if isFresh(for: YTMusic.shared.sessionID) { return }
         Task { await refresh() }
+    }
+
+    /// The list, newest first: the one made in the last five minutes for this session, or a
+    /// new one. The home page's "Senin için bildirimler" is made from it too.
+    func latest() async -> [MediaItem] {
+        if isFresh(for: YTMusic.shared.sessionID) { return items }
+        await refresh()
+        return items
     }
 
     func refresh() async {
         let engine = YTMusic.shared
-        guard engine.loggedIn, !loading else { return }
+        guard engine.loggedIn else { return }
+        let session = engine.sessionID
+        // Whoever asks while a list is being made waits for it; if it was made for an
+        // earlier session, a new one is made after it.
+        while let running = building {
+            _ = await running.value
+            if builtFor == session { return }
+        }
         loading = true
-        defer { loading = false }
-        let list = await Self.build(engine, hidden: AppModel.shared.hiddenKeys)
+        let hidden = AppModel.shared.hiddenKeys
+        let task = Task { await Self.build(engine, hidden: hidden) }
+        building = task
+        let list = await task.value
+        building = nil
+        loading = false
         items = list
         loadedAt = Date()
+        builtFor = session
         unseen = list.filter { !seen.contains($0.uid) }.count
         EngineLog.write("Bildirim zili: \(list.count) öğe, \(unseen) yeni")
     }
@@ -91,6 +125,7 @@ final class Inbox {
         let subs = await subsTask ?? []
         let uploads = (await uploadsTask)?.items ?? []
         let notes = await notesTask
+        if let notes { EngineLog.write("Bildirimler: \(notes.summary)") }
 
         func wanted(_ i: MediaItem) -> Bool {
             !hidden.contains(i.recommendationKey) && !profile.isUnwanted(i.videoId)
@@ -147,7 +182,8 @@ final class Inbox {
         let released = await releaseDays(engine, releasesOnly)
         for r in releasesOnly { dates[r.uid] = released[r.recommendationKey] }
         EngineLog.write("Bildirim zili: YouTube Music'te yeni \(releasesOnly.count) (\(released.count) tarihli), yükleme \(fromUploads.count)")
-        return Self.newestFirst(releasesOnly + fromUploads, dates: dates)
+        // Releases put under a followed artist's name by someone else stay out (ReleaseCheck).
+        return await ReleaseCheck.shared.keepOwn(Self.newestFirst(releasesOnly + fromUploads, dates: dates))
     }
 
     /// Newest first; what has no date keeps its place among the undated, after the dated.

@@ -207,7 +207,7 @@ final class YTMusic {
             let id = api[r].filter { $0.isHexDigit }.suffix(8)
             playerJS = URL(string: "https://www.youtube.com/s/player/\(id)/player_ias.vflset/en_US/base.js")
         }
-        EngineLog.write("Başlangıç: giriş=\(info.loggedIn) yapılandırma=\(info.parsed) oynatıcı=\(playerJS.map { SigSolver.playerID($0) } ?? "yok")")
+        EngineLog.write("Başlangıç: giriş=\(info.loggedIn) yapılandırma=\(info.parsed) kanal hesabı=\(info.channelAccount.map { $0 ? "var" : "yok" } ?? "?") oynatıcı=\(playerJS.map { SigSolver.playerID($0) } ?? "yok")")
         if let playerJS {
             // Get the stream solver ready before the first song is played.
             Task.detached(priority: .utility) {

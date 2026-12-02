@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Neva, with a capital N.** The name is written Neva wherever it shows: the Dock, Finder, the menu bar, the window, "About Neva", the app's messages, the README and the project on GitHub (github.com/demir1283/Neva; the old address still leads there). An installed neva.app renames itself to Neva.app the first time it opens, and the update from 3.5 works as before. The disk image keeps its file name, neva.dmg, so 3.5's updater and the download link find it; the diagnostic log is Neva.log.
+- **One Neva at a time.** Opening Neva while another copy of it already runs (from another folder) no longer starts a second app with its own window: the running one comes forward with its window, even if it was closed to keep the music playing.
+- In macOS's Now Playing (menu bar, Control Center), a video without an album no longer shows a lone dash after the artist ("Massano –").
+- **Releases put under an artist's name by someone else.** A distributor can deliver songs to YouTube under any artist's name, and YouTube Music then files them on that artist's page and announces them as their new releases. Right-click such a release or song, "Fake / Not This Artist's": it is hidden, and everything else delivered by the same distributor (each song names it: "Provided to YouTube by …") under that artist's name is left out of the bell and "Notifications for you" and tagged "Fake" on the artist's page. "Not Fake After All" undoes it. Nothing is guessed: distributors are looked up only for artists with such a mark, and the marks stay on this Mac.
+- **Notifications for you, as the bell has them.** The home page's row now shows what the bell lists, newest first (it followed the order of YouTube's subscriptions feed, which isn't by date): a video as itself, and a new single or album by an artist you follow as its songs, three at most, spread among what came after it so one release doesn't fill the row. The home page and the bell share one list, made once. A list made before reconnecting (or for another account) is no longer reused for five minutes, and an empty one is tried again after a minute: the row stayed empty after a launch that briefly came up as the wrong account.
+- **Stations in a new order each time.** Recommended stations on the home page come in a different order each time the page is made: the artists you listen to most and lately are likelier to come first, but no artist is always first (the one you have listened to longest of all used to be).
+
 ## 3.5.0 — 2026-12-01
 
 The app is called neva now; Picked for you as a showcase in its artist's tones; smooth lines that cost nothing; set lists from 1001Tracklists; a softer Up Next; and a search that comes back from any page.

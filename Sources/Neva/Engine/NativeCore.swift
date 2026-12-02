@@ -220,7 +220,7 @@ enum StorageCleanup {
             try? fm.removeItem(at: folder.appendingPathComponent(old))
         }
         if !UserDefaults.standard.bool(forKey: "diagnosticLog") {
-            try? fm.removeItem(at: folder.appendingPathComponent("neva.log"))
+            try? fm.removeItem(at: folder.appendingPathComponent("Neva.log"))
         }
         // The big saved queue of earlier versions.
         UserDefaults.standard.removeObject(forKey: "lastSession")

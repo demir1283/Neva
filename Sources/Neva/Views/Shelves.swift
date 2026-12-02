@@ -246,6 +246,20 @@ struct ItemCard: View {
                 if item.kind == "mix" {
                     MixBand(title: item.title, width: width)
                 }
+                // Put under this artist's name by someone else (ReleaseCheck).
+                if let tag = ReleaseCheck.shared.tag(for: item) {
+                    Text(tag)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(.black.opacity(0.55)))
+                        .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+                        .padding(8)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .allowsHitTesting(false)
+                        .transition(.softReveal)
+                }
 
                 if hover && !item.isArtist {
                     LinearGradient(colors: [.clear, .black.opacity(0.35)], startPoint: .center, endPoint: .bottom)

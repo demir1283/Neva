@@ -24,13 +24,17 @@ final class Updater {
         var dmg: URL? = nil
     }
 
-    /// The disk image attached to a release (GitHub's `assets`), by its fixed name; the
-    /// one under the app's former name (YT-Music.dmg) only when there is no other.
+    /// The disk image attached to a release (GitHub's `assets`), by its fixed name (in any
+    /// letter case, so it can be called Neva.dmg one day); the one under the app's former
+    /// name (YT-Music.dmg) only when there is no other. Still "neva.dmg": 3.5's updater
+    /// looks for exactly that.
     nonisolated static let dmgName = "neva.dmg"
     nonisolated static let oldDmgName = "YT-Music.dmg"
     nonisolated static func dmgAsset(in release: [String: Any]) -> URL? {
         let assets = release["assets"] as? [[String: Any]] ?? []
-        let named = { (name: String) in assets.first { ($0["name"] as? String) == name } }
+        let named = { (name: String) in
+            assets.first { ($0["name"] as? String)?.caseInsensitiveCompare(name) == .orderedSame }
+        }
         return (named(dmgName) ?? named(oldDmgName))
             .flatMap { $0["browser_download_url"] as? String }
             .flatMap(URL.init(string:))
@@ -57,7 +61,7 @@ final class Updater {
         case none, checking, upToDate, failed
     }
 
-    static let repo = "demir1283/neva"
+    static let repo = "demir1283/Neva"
     static let releasesPage = URL(string: "https://github.com/\(repo)/releases")!
 
     private(set) var available: Release?
@@ -170,7 +174,7 @@ final class Updater {
                 alert.messageText = M.t("GitHub'a ulaşılamadı", "Couldn't reach GitHub")
                 alert.informativeText = M.t("Bağlantını denetleyip biraz sonra yeniden dene.", "Check your connection and try again in a little while.")
             } else {
-                alert.messageText = M.t("neva güncel", "neva is up to date")
+                alert.messageText = M.t("Neva güncel", "Neva is up to date")
                 alert.informativeText = M.t("\(Self.current) en son sürüm.", "\(Self.current) is the latest version.")
             }
             alert.runModal()
@@ -285,8 +289,10 @@ final class Updater {
 
     /// Mounts the image, copies its app next to `target` and swaps the two (a rename on the
     /// same disk, so this copy is never half replaced), then unmounts. The image's app is
-    /// neva.app, or one named like `target`, or else the first app in it; put in under its
-    /// own name, so a copy under an older name gives way to it. Prints "kuruldu: <path>".
+    /// Neva.app, or one named like `target`, or else the first app in it; put in under its
+    /// own name, so a copy under an older name gives way to it (a "neva.app" just takes the
+    /// new spelling: the same folder on a case-insensitive disk, so it isn't removed after).
+    /// Prints "kuruldu: <path>".
     private nonisolated static func install(image: URL, over target: URL) async throws -> String {
         let script = """
         set -e
@@ -296,7 +302,7 @@ final class Updater {
         hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$MNT" "$IMAGE" >/dev/null
         trap 'hdiutil detach "$MNT" -quiet >/dev/null 2>&1 || true; rmdir "$MNT" 2>/dev/null || true' EXIT
         APP=""
-        for c in "neva.app" "$NAME"; do [ -d "$MNT/$c" ] && { APP="$c"; break; }; done
+        for c in "Neva.app" "neva.app" "$NAME"; do [ -d "$MNT/$c" ] && { APP="$c"; break; }; done
         [ -n "$APP" ] || APP="$(cd "$MNT" && ls -d *.app 2>/dev/null | head -1)"
         [ -n "$APP" ] || { echo "Disk görüntüsünde uygulama yok"; exit 3; }
         NEW="$DIR/$APP"
@@ -306,7 +312,7 @@ final class Updater {
         [ -e "$NEW" ] && mv "$NEW" "$DIR/.$APP.old"
         mv "$DIR/.$APP.new" "$NEW"
         rm -rf "$DIR/.$APP.old"
-        [ "$TARGET" != "$NEW" ] && rm -rf "$TARGET"
+        [ "$TARGET" -ef "$NEW" ] || rm -rf "$TARGET"
         xattr -dr com.apple.quarantine "$NEW" 2>/dev/null || true
         echo "kuruldu: $NEW"
         """

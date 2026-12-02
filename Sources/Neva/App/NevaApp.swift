@@ -5,10 +5,16 @@ import WebKit
 @main
 struct NevaApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    private let model = AppModel.shared
+    /// Read when needed (not set up with the app), so that a second copy that hands over to
+    /// the running one (SingleInstance) quits before the model starts anything.
+    private var model: AppModel { AppModel.shared }
+
+    init() {
+        SingleInstance.handOffIfRunning()
+    }
 
     var body: some Scene {
-        Window("neva", id: "main") {
+        Window(AppIdentity.name, id: "main") {
             MainWindow()
                 .environment(model)
                 .frame(minWidth: 960, minHeight: 600)
@@ -37,7 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppDelegate.shared = self
         // Still called "YT Music.app" (installed or updated before the new name): renamed to
-        // neva.app and opened again from there.
+        // Neva.app and opened again from there (and so is a "neva.app" from 3.5).
         if AppRename.renameIfNeeded() { return }
         ThemeStore.shared.applyAppearance()
         StorageCleanup.run()
@@ -172,7 +178,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func confirmQuit() -> Bool {
         let alert = NSAlert()
-        alert.messageText = M.t("Müzik çalıyor. neva'dan çıkılsın mı?", "Music is playing. Quit neva?")
+        alert.messageText = M.t("Müzik çalıyor. Neva'dan çıkılsın mı?", "Music is playing. Quit Neva?")
         alert.informativeText = M.t("Çalan şarkı durur. Bu soruyu Ayarlar → Genel'den kapatabilirsin.",
                                     "The song playing stops. You can turn this question off in Settings → General.")
         alert.addButton(withTitle: M.t("Çık", "Quit"))

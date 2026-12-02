@@ -635,6 +635,23 @@ struct ItemMenu: View {
                 Button(M.t("Bana önerme", "Don't recommend")) { app.hide(item) }
             }
         }
+        // Put under the artist's name by someone else? (ReleaseCheck)
+        if item.kind == "album" || item.isTrack, ReleaseCheck.shared.artistId(for: item) != nil {
+            let check = ReleaseCheck.shared
+            Divider()
+            if check.isFake(item) {
+                Button(M.t("Sahte İşaretini Kaldır", "Not Fake After All")) {
+                    Task { await check.unmark(item) }
+                }
+            } else {
+                Button(M.t("Sahte / Bu Sanatçıya Ait Değil", "Fake / Not This Artist's")) {
+                    Task {
+                        await check.markFake(item)
+                        app.hide(item)
+                    }
+                }
+            }
+        }
         if !item.artists.isEmpty {
             Divider()
             ForEach(item.artists, id: \.id) { a in

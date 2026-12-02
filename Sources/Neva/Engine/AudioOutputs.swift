@@ -3,10 +3,10 @@ import CoreAudio
 import Observation
 
 /// The Mac's audio outputs (built-in speakers, Bluetooth, USB, a monitor's HDMI or
-/// DisplayPort speakers…) and the one neva plays to.
+/// DisplayPort speakers…) and the one Neva plays to.
 ///
 /// No choice (`chosenUID == nil`) follows the system output, the one Control Center sets.
-/// A chosen device only changes where neva plays, not the system output, and is
+/// A chosen device only changes where Neva plays, not the system output, and is
 /// remembered across launches. While it is unplugged the app follows the system output and
 /// goes back to it as soon as it is connected again. AirPlay receivers are not listed here:
 /// they are picked in the system AirPlay menu (`AirPlayButton`).

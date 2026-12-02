@@ -259,6 +259,10 @@ final class ReleaseAssetTests: XCTestCase {
     }
 
     func testAReleaseWithoutOneHasNone() {
+        let capital: [String: Any] = ["assets": [
+            ["name": "Neva.dmg", "browser_download_url": "https://github.com/o/r/releases/download/v3.6.0/Neva.dmg"],
+        ]]
+        XCTAssertEqual(Updater.dmgAsset(in: capital)?.lastPathComponent, "Neva.dmg")
         XCTAssertNil(Updater.dmgAsset(in: ["assets": [] as [[String: Any]]]))
         XCTAssertNil(Updater.dmgAsset(in: [:]))
     }
@@ -509,5 +513,50 @@ final class LinkRouteTests: XCTestCase {
         XCTAssertNil(LinkRoute.pasted("Metallicaaa"))          // 11 letters: a search
         XCTAssertNil(LinkRoute.pasted("youtube müzik"))
         XCTAssertEqual(LinkRoute.pasted(" https://youtu.be/dQw4w9WgXcQ "), .watch(videoId: "dQw4w9WgXcQ", list: nil))
+    }
+}
+
+/// The stations' order on the home page: shuffled, the first of the list likelier ahead.
+final class StationOrderTests: XCTestCase {
+    /// A small seeded generator, so the test gives the same result every time.
+    private struct SplitMix: RandomNumberGenerator {
+        var state: UInt64
+        mutating func next() -> UInt64 {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            return z ^ (z >> 31)
+        }
+    }
+
+    func testEveryItemStaysOnce() {
+        var rng = SplitMix(state: 1)
+        let out = PersonalHome.weightedShuffle(Array(0..<12), using: &rng)
+        XCTAssertEqual(out.sorted(), Array(0..<12))
+    }
+
+    func testTheFirstIsLikelierAheadButNotAlways() {
+        var rng = SplitMix(state: 7)
+        var firstOfList = 0, lastOfList = 0
+        for _ in 0..<2000 {
+            let head = PersonalHome.weightedShuffle(Array(0..<10), using: &rng).first
+            if head == 0 { firstOfList += 1 }
+            if head == 9 { lastOfList += 1 }
+        }
+        XCTAssertGreaterThan(firstOfList, lastOfList * 2)
+        XCTAssertLessThan(firstOfList, 2000)
+    }
+}
+
+/// "Senin için bildirimler": a release's songs spread among what came after it.
+final class NotificationRowTests: XCTestCase {
+    func testAReleasesSongsAreSpreadOut() {
+        let row = PersonalHome.sprinkle([["A1", "A2", "A3"], ["V1"], ["V2"], ["V3"], ["V4"], ["V5"], ["V6"]])
+        XCTAssertEqual(row, ["A1", "V1", "V2", "A2", "V3", "V4", "A3", "V5", "V6"])
+    }
+
+    func testSongsLeftOverComeAtTheEnd() {
+        XCTAssertEqual(PersonalHome.sprinkle([["V1"], ["A1", "A2", "A3"], ["V2"]]), ["V1", "A1", "V2", "A2", "A3"])
     }
 }

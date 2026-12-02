@@ -2,7 +2,7 @@
 import PackageDescription
 
 let package = Package(
-    name: "neva",
+    name: "Neva",
     platforms: [.macOS(.v14)],
     targets: [
         .executableTarget(

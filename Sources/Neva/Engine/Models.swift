@@ -381,6 +381,8 @@ struct BootInfo: Codable {
     let parsed: Bool
     let playerJs: String?
     let sts: Int?
+    /// The page names a channel (brand) account to act as (absent in older scripts).
+    var channelAccount: Bool? = nil
 }
 
 /// Audio streams of one video, as YouTube Music's web player receives them.

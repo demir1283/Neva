@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds "neva.app" next to this script.
+# Builds "Neva.app" next to this script.
 #   ./build.sh            → release build
 #   ./build.sh --install  → also copies it to /Applications (and takes away an older
 #                           "YT Music.app", the app's former name)
@@ -10,13 +10,13 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 APP_NAME="Neva"                  # SwiftPM product / executable name
-DISPLAY_NAME="neva"              # name shown in Finder, Dock and the menu bar (always lower case)
+DISPLAY_NAME="Neva"              # name shown in Finder, Dock and the menu bar
 # Kept from the app's former name (YT Music): settings, sign-in and listening history are
 # stored under it, so they stay where they are.
 BUNDLE_ID="io.github.demir1283.ytmusic"
 APP="$DISPLAY_NAME.app"
 OLD_APP="YT Music.app"           # the app's former name
-VERSION="3.5.0"                  # shown in "About neva"
+VERSION="3.5.0"                  # shown in "About Neva"
 BUILD_NUMBER="2"
 MODE="${1:-}"
 
@@ -152,9 +152,10 @@ if [ "$MODE" = "--package" ]; then
     done
     rm -rf dist/dmg
   }
+  # Still neva.dmg (lower case): 3.5's updater and the README's download link look for it.
   make_dmg "$APP" dist/neva.dmg
   # For copies still called YT Music: their updater looks for YT-Music.dmg with a
-  # "YT Music.app" in it. The same app, under that name; it renames itself to neva.app
+  # "YT Music.app" in it. The same app, under that name; it renames itself to Neva.app
   # the first time it opens (AppRename).
   make_dmg "$OLD_APP" dist/YT-Music.dmg
   lipo -archs "$APP/Contents/MacOS/$APP_NAME"

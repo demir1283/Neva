@@ -35,7 +35,7 @@ body:
     id: version
     attributes:
       label: Uygulama sürümü / App version
-      description: "neva menüsü → neva Hakkında / neva menu → About neva"
+      description: "Neva menüsü → Neva Hakkında / Neva menu → About Neva"
       placeholder: "2.5.0"
     validations:
       required: true

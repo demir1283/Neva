@@ -72,6 +72,11 @@ struct ArtistView: View {
         .navigationTitle(name)
         .pageChrome()
         .task(id: taskKey) { await load() }
+        // Releases from a distributor marked as not this artist's: tagged "Sahte".
+        .task(id: "\(target.browseId)|\(page?.sections.count ?? 0)") {
+            guard target.browseId.hasPrefix("UC"), let items = page?.sections.flatMap(\.items), !items.isEmpty else { return }
+            await ReleaseCheck.shared.check(artistPage: items, artistId: target.browseId)
+        }
         .task(id: target.browseId) {
             let id = target.browseId
             guard id.hasPrefix("UC") else { return }

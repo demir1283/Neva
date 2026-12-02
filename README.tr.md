@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="docs/icon.png" width="128" height="128" alt="neva uygulama simgesi">
+  <img src="docs/icon.png" width="128" height="128" alt="Neva uygulama simgesi">
 </p>
 
-<h1 align="center">neva</h1>
+<h1 align="center">Neva</h1>
 
 <p align="center">
   <b>YouTube Music'in Mac'e özel, yerel uygulaması — kendi ana sayfası, kendi oynatıcısı ve kendi tasarımıyla.</b>
@@ -27,7 +27,7 @@
   <a href="#kurulum"><b>Kurulum</b></a> · <a href="#özellikler">Özellikler</a> · <a href="#gizlilik">Gizlilik</a> · <a href="CHANGELOG.md">Değişiklikler</a>
 </p>
 
-neva, Mac için SwiftUI ile sıfırdan yazılmış bir YouTube Music istemcisi. Kendi hesabınla giriş yapar, kendi kitaplığını ve YouTube Music'in bütün kataloğunu dinlersin; ama karşına çıkan şey bir pencereye konmuş YouTube Music web sayfası değildir. Ana sayfada ne olacağına, bir radyonun sırada ne çalacağına, senin için neyin yeni olduğuna uygulama kendisi karar verir — bu Mac'te dinlediklerine göre — ve hepsini Apple'ın kendi ses oynatıcısıyla çalar.
+Neva, Mac için SwiftUI ile sıfırdan yazılmış bir YouTube Music istemcisi. Kendi hesabınla giriş yapar, kendi kitaplığını ve YouTube Music'in bütün kataloğunu dinlersin; ama karşına çıkan şey bir pencereye konmuş YouTube Music web sayfası değildir. Ana sayfada ne olacağına, bir radyonun sırada ne çalacağına, senin için neyin yeni olduğuna uygulama kendisi karar verir — bu Mac'te dinlediklerine göre — ve hepsini Apple'ın kendi ses oynatıcısıyla çalar.
 
 > **Resmî değildir.** YouTube veya Google ile bağlantısı yoktur. “YouTube” ve “YouTube Music”, Google LLC'nin ticari markalarıdır. Kendi YouTube Music hesabın gerekir; en iyi ses kalitesi için Premium gerekir.
 
@@ -99,7 +99,7 @@ Ana sayfa YouTube Music'in akışı değildir. Her açtığında Mac'inde yenide
 
 ## Yenilikler
 
-- **3.5 — neva:** uygulamanın yeni bir adı var; ayarlar, oturum ve geçmiş aynen kalır. Senin için seçildi, sanatçının kendi renklerinde bir vitrin; yanında sanatçı fotoğraflı, daha büyük istasyonlar. Çalar çubuğundaki çizgi akarak ilerler; YouTube'da set listesi yoksa 1001Tracklists'ten gelir; en iyi sonuç kartı kapağının renkleriyle parlar.
+- **3.5 — Neva:** uygulamanın yeni bir adı var; ayarlar, oturum ve geçmiş aynen kalır. Senin için seçildi, sanatçının kendi renklerinde bir vitrin; yanında sanatçı fotoğraflı, daha büyük istasyonlar. Çalar çubuğundaki çizgi akarak ilerler; YouTube'da set listesi yoksa 1001Tracklists'ten gelir; en iyi sonuç kartı kapağının renkleriyle parlar.
 - **3.4.1 — Kendi sıran ve set listeleri:** her şeye sağ tıklayıp sıradaki olarak çalabilir, sıraya ekleyebilir ya da sırayı boşaltabilirsin; uzun DJ setlerinin listesi yan panelde görünür — YouTube bölümlerinden, açıklamadan ya da yorumlardan — o an çalan şarkı vurgulanır, bir tıkla istediğin şarkıya geçilir.
 - **3.4 — Yeni sanatçı sayfaları ve kapaklı Ruh Hali ve Türler:** bannerı sayfaya yumuşakça karışan, sanatçının yuvarlak fotoğrafını adının yanında gösteren sanatçı sayfaları; albüm ve çalma listelerinde Dinlenme sütunu; her ruh hali ve tür, kendi renginde, bölgendeki en üst listelerinin kapaklarını taşıyan bir kart; kapağın rengi karta yayılır, üzerine gelince kapaklar deste gibi açılır; albümler, çalma listeleri ve podcast'ler kendi sayfalarından kitaplığa eklenir; her YouTube Music ya da YouTube bağlantısı arama alanından açılır.
 - **3.3 — Ekranı dolduran ızgaralar:** her yerde tek kart ızgarası, videolar gerçek boyutlarında; az içerikli sanatçı sayfaları satırlarını ekranı dolduracak şekilde açar, "Daha Fazla Göster" kalanını ikişer satır getirir; on dakikada bir değişen karşılama cümleleri; daha az saydam çalar çubuğu; Türkçe ve İngilizce artık karışmıyor.
@@ -113,12 +113,12 @@ Tam liste [değişiklik günlüğünde](CHANGELOG.md).
 ## Kurulum
 
 <p>
-  <a href="https://github.com/demir1283/neva/releases/latest/download/neva.dmg"><b>⬇︎ neva'yı indir (.dmg)</b></a> — macOS 14 veya üstü, Apple Silicon ve Intel
+  <a href="https://github.com/demir1283/Neva/releases/latest/download/neva.dmg"><b>⬇︎ Neva'yı indir (.dmg)</b></a> — macOS 14 veya üstü, Apple Silicon ve Intel
 </p>
 
-1. **neva.dmg**'yi aç ve **neva**'yı **Uygulamalar** klasörüne sürükle.
-2. neva'yı aç. İlk seferde macOS uygulamayı doğrulayamadığını söyler — uygulama ücretli bir Apple geliştirici sertifikasıyla imzalı değil. **Bitti**'ye tıkla.
-3. **Sistem Ayarları → Gizlilik ve Güvenlik**'i aç, **Güvenlik** bölümüne kadar in ve neva'nın yanındaki **Yine de Aç**'a tıkla, ardından parolanla onayla. Bu yalnızca bir kez gerekir.
+1. **neva.dmg**'yi aç ve **Neva**'yı **Uygulamalar** klasörüne sürükle.
+2. Neva'yı aç. İlk seferde macOS uygulamayı doğrulayamadığını söyler — uygulama ücretli bir Apple geliştirici sertifikasıyla imzalı değil. **Bitti**'ye tıkla.
+3. **Sistem Ayarları → Gizlilik ve Güvenlik**'i aç, **Güvenlik** bölümüne kadar in ve Neva'nın yanındaki **Yine de Aç**'a tıkla, ardından parolanla onayla. Bu yalnızca bir kez gerekir.
 4. Kenar çubuğunda **Giriş yap**'a tıklayıp Google ile giriş yap.
 
 ### Güncelleme
@@ -131,8 +131,8 @@ Kendin derlemeyi tercih edersen (yaklaşık bir dakika, Xcode gerekmez):
 
 ```bash
 xcode-select --install          # bir kez, Command Line Tools kurulu değilse
-git clone https://github.com/demir1283/neva.git
-cd neva
+git clone https://github.com/demir1283/Neva.git
+cd Neva
 ./build.sh --install            # uygulamayı derler ve /Applications'a kopyalar
 ```
 
@@ -183,15 +183,15 @@ Akış adresi ──▶ yt-dlp-ejs (YouTube'un akış sınamasını çözer)
 <summary><b>Sorun giderme</b></summary>
 
 - **Sayfalar boş kalıyor:** Görünüm menüsünden **Yeniden bağlan**'ı kullan. YouTube bir onay sayfası gösteriyorsa YouTube Music'i bir kez tarayıcıda aç (⇧⌘Y).
-- **Tanı kaydı:** `defaults write io.github.demir1283.ytmusic diagnosticLog -bool true` uygulamanın yanına `neva.log` yazar (bir önceki oturumunki `neva (önceki).log` olarak saklanır); `defaults delete io.github.demir1283.ytmusic diagnosticLog` kapatır. Paylaşmadan önce kaydı oku.
+- **Tanı kaydı:** `defaults write io.github.demir1283.ytmusic diagnosticLog -bool true` uygulamanın yanına `Neva.log` yazar (bir önceki oturumunki `Neva (önceki).log` olarak saklanır); `defaults delete io.github.demir1283.ytmusic diagnosticLog` kapatır. Paylaşmadan önce kaydı oku.
 - **1.0'dan yükseltme:** bir kez daha giriş yap; ayarlar sıfırdan başlar.
 </details>
 
 ## Geri bildirim
 
-- **Hata mı buldun, bir özellik mi istiyorsun?** [Issue aç](https://github.com/demir1283/neva/issues/new/choose); her biri için kısa bir form var.
-- **Sorun veya fikrin mi var?** [Tartışmalar](https://github.com/demir1283/neva/discussions) bölümünü kullan.
-- **Güvenlik sorunu mu?** Herkese açık issue yerine [Güvenlik sekmesinden](https://github.com/demir1283/neva/security/advisories/new) özel olarak bildir.
+- **Hata mı buldun, bir özellik mi istiyorsun?** [Issue aç](https://github.com/demir1283/Neva/issues/new/choose); her biri için kısa bir form var.
+- **Sorun veya fikrin mi var?** [Tartışmalar](https://github.com/demir1283/Neva/discussions) bölümünü kullan.
+- **Güvenlik sorunu mu?** Herkese açık issue yerine [Güvenlik sekmesinden](https://github.com/demir1283/Neva/security/advisories/new) özel olarak bildir.
 
 Türkçe de İngilizce de olur. Hesap adını, çerezleri veya token'ları asla paylaşma.
 

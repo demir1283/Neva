@@ -1101,6 +1101,13 @@
     return list.map((e, i) => ({ t: e.t, title: e.title || `${uiTurkish ? 'Parça' : 'Track'} ${i + 1}` }));
   }
 
+  // "Provided to YouTube by <distributor>": the first line of an auto-generated song's
+  // description, naming who delivered it to YouTube.
+  function distributorOf(description) {
+    const m = String(description || '').match(/Provided to YouTube by\s+([^\n\r]+)/i);
+    return m ? m[1].trim().replace(/\s+/g, ' ') : null;
+  }
+
   // ── 1001Tracklists ──
   // When YouTube itself has no list with times, the set is looked for on 1001Tracklists by
   // its YouTube address (as the site's own search does), and the list page found is read:
@@ -1793,6 +1800,9 @@
         parsed,
         playerJs,
         sts: Number(cfg.STS) || null,
+        // Whether the page names a channel (brand) account to act as: only yes/no, for
+        // the log; the id itself never leaves the script.
+        channelAccount: !!cfg.DELEGATED_SESSION_ID,
         premium: null,
       };
     },
@@ -1885,6 +1895,24 @@
     async parseNumberedList({ text: t }) { return parseNumberedList(t); },
     async parseUntimedList({ text: t }) { return parseUntimedList(t); },
     async parseTlPage({ html }) { return parseTlPage(html); },
+    async distributorOf({ text: t }) { return distributorOf(t); },
+
+    // Who delivered each video to YouTube (see distributorOf), for telling an artist's own
+    // releases from ones put under their name by someone else. One request per video,
+    // twelve at most; a video that couldn't be read is left out.
+    async distributors({ videoIds }) {
+      const out = {};
+      const ids = [...new Set(videoIds || [])].slice(0, 12);
+      await Promise.all(ids.map(async (videoId) => {
+        try {
+          const r = await webApi('next', { videoId });
+          const d = findKey(r, 'attributedDescriptionBodyText')?.content
+            || findKey(r, 'attributedDescription')?.content || text(findKey(r, 'description')) || '';
+          out[videoId] = distributorOf(d);
+        } catch (e) { /* left out: asked again next time */ }
+      }));
+      return out;
+    },
 
     async tracklist({ videoId, duration }) {
       const r = await webApi('next', { videoId });

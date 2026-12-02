@@ -7,8 +7,10 @@ import Foundation
 ///  1. Greeting + 8 tiles: your mixes and what you played lately.
 ///  2. Senin için seçildi (ten wide cards, sliding) + Tavsiye edilen istasyonlar: radios
 ///     of the 15 artists heard / followed most recently and the 15 listened to longest.
-///     Senin için bildirimler: the regular uploads of the last two weeks from the music
-///     channels you follow — artists, labels, festivals — newest first (unread ones marked).
+///     Senin için bildirimler: what the bell lists (Inbox), newest first: the regular
+///     uploads of the last two weeks from the music channels you follow (artists, labels,
+///     festivals; unread ones marked) and new releases of the artists you follow, each
+///     release as a few of its songs spread along the row (notificationRow).
 ///  3. Son çalınanlar.
 ///  4. Hızlı seçimler: a fresh random mix each visit of YouTube Music's picks, songs from
 ///     your saved playlists, what you played lately, worldwide hits and old favourites.
@@ -47,7 +49,8 @@ enum PersonalHome {
         async let chartsTask = try? engine.globalCharts()
         async let subsTask = try? engine.subscribedArtists()
         async let uploadsTask = try? engine.youtubeSubscriptions()
-        async let notesTask = Self.loadNotifications(engine)
+        // The bell's list, made alongside the rest (the bell waits for this one, not another).
+        async let bellTask = Inbox.shared.latest()
         async let editorialTask = Self.editorialPlaylists(engine)
         let profile = await profileTask
         let subs = await subsTask ?? []
@@ -100,13 +103,8 @@ enum PersonalHome {
         let setQueries = genres.map { "\($0) dj set" } + Self.setSearchArtists(profile, followed).prefix(2).map { "\($0) set" }
         async let setsTask = Self.longSets(engine, seeds: profile.setSeeds(limit: 3).map(\.videoId), queries: setQueries)
 
-        // Uploads of the music channels you follow (while the rest still loads).
-        let notes = await notesTask
-        if let notes { EngineLog.write("Bildirimler: \(notes.summary)") }
-        let heardIds = Set((profile.recentArtists(limit: 300) + profile.topListened(limit: 300)).compactMap(\.id))
-        let noteItems = await Self.notificationItems(engine, notes?.items ?? [], uploads: uploads?.items ?? [],
-                                                     artistIds: Set(subs.compactMap(\.browseId)), heardIds: heardIds)
-            .filter(wanted)
+        // "Senin için bildirimler": what the bell lists, newest first (while the rest still loads).
+        let noteItems = await Self.notificationRow(await bellTask).filter(wanted)
 
         guard let music = await musicTask else { throw LoadError() }
         let feed = await feedTask
@@ -225,8 +223,11 @@ enum PersonalHome {
         let artistPages = artists.prefix(6).map { a in a.browseId.flatMap { pageById[$0] } ?? BrowsePage(header: nil, chips: [], sections: [], continuation: nil) }
         let savedSongs = (await savedTask).flatMap { $0.sections.flatMap(\.items) }.filter { $0.isTrack && wanted($0) }
         // Stations on the artist's profile photo (YouTube Music's own picture of an artist is
-        // often a crop of their banner); without one, the picture they have.
-        let stations = artists.map { a -> MediaItem in
+        // often a crop of their banner); without one, the picture they have. In a new order
+        // each time the page is made: the artists you listen to most and lately are likelier
+        // to come first, but none is always first.
+        var shuffler = SystemRandomNumberGenerator()
+        let stations = Self.weightedShuffle(artists, using: &shuffler).map { a -> MediaItem in
             var station = Self.station(a)
             if let id = a.browseId, let photo = photos[id] { station.thumbnail = photo }
             return station
@@ -477,6 +478,66 @@ enum PersonalHome {
         return items
     }
 
+    /// "Senin için bildirimler": the bell's list as it is (newest first: uploads of the music
+    /// channels you follow, new releases of the artists you follow), a video as itself and a
+    /// release as its songs, three at most (a single: its song). A release's first song takes
+    /// its place; the others come further on, among what came after it, so one release
+    /// doesn't fill the row. Album pages come from memory when opened lately.
+    static func notificationRow(_ bell: [MediaItem]) async -> [MediaItem] {
+        let releases = bell.filter { $0.kind == "album" && $0.browseId != nil }.prefix(12)
+        var songsOf: [String: [MediaItem]] = [:]
+        await withTaskGroup(of: (String, [MediaItem]).self) { group in
+            for r in releases {
+                guard let id = r.browseId else { continue }
+                group.addTask { @MainActor in
+                    let target = BrowseTarget(browseId: id, params: nil, kind: "album", title: r.title)
+                    let page = try? await AppModel.shared.page(for: target)
+                    let songs = (page?.sections.flatMap(\.items) ?? []).filter(\.isTrack).prefix(3).map { t -> MediaItem in
+                        var song = t
+                        if song.thumbnail == nil { song.thumbnail = r.thumbnail }
+                        if song.album == nil { song.album = AlbumRef(name: r.title, id: id) }
+                        if song.artists.isEmpty { song.artists = r.artists }
+                        song.subtitle = r.subtitle
+                        song.avatar = r.avatar
+                        song.unread = r.unread
+                        return song
+                    }
+                    return (id, Array(songs))
+                }
+            }
+            for await (id, songs) in group where !songs.isEmpty { songsOf[id] = songs }
+        }
+        let groups = bell.map { item -> [MediaItem] in
+            guard item.kind == "album", let id = item.browseId, let songs = songsOf[id] else { return [item] }
+            return songs
+        }
+        let row = sprinkle(groups)
+        EngineLog.write("Senin için bildirimler: \(bell.count) bildirim, \(songsOf.count) yeni çıkış şarkılarıyla, \(row.count) kart")
+        return row
+    }
+
+    /// The groups in order, each one's first item in its place and the rest held back: each
+    /// of them three places after the one before it (two other items in between), or at the
+    /// end when the row runs out first.
+    nonisolated static func sprinkle<T>(_ groups: [[T]]) -> [T] {
+        var out: [T] = []
+        var held: [(at: Int, item: T)] = []
+        func letOut() {
+            while let i = held.indices.filter({ held[$0].at <= out.count }).min(by: { held[$0].at < held[$1].at }) {
+                out.append(held.remove(at: i).item)
+            }
+        }
+        for group in groups {
+            letOut()
+            guard let first = group.first else { continue }
+            let place = out.count
+            out.append(first)
+            for (k, item) in group.dropFirst().enumerated() { held.append((place + 3 * (k + 1), item)) }
+        }
+        out.append(contentsOf: held.sorted { $0.at < $1.at }.map(\.item))
+        return out
+    }
+
     /// "Bugün", "Dün", "3 gün önce".
     private static func uploadAge(_ days: Double?) -> String {
         guard let days else { return "" }
@@ -639,6 +700,19 @@ enum PersonalHome {
             if i < b.count { out.append(b[i]) }
         }
         return out
+    }
+
+    /// The items in a random order where each one's chance to come early falls with its place
+    /// in the list: the first ones are likelier to stay ahead, none is always first. (Each
+    /// item draws u in (0, 1] and is ranked by u^(1/w), its weight w = 1 / (place + 2).)
+    nonisolated static func weightedShuffle<T>(_ items: [T], using rng: inout some RandomNumberGenerator) -> [T] {
+        items.enumerated()
+            .map { i, item -> (Double, T) in
+                let u = Double.random(in: Double.leastNonzeroMagnitude...1, using: &rng)
+                return (pow(u, Double(i + 2)), item)
+            }
+            .sorted { $0.0 > $1.0 }
+            .map(\.1)
     }
 
     /// Each item once, in order.

@@ -34,7 +34,7 @@ jobs:
             found { print }
           ' CHANGELOG.md > notes.md
           if [ ! -s notes.md ]; then echo "CHANGELOG.md has no section for $VERSION" >&2; exit 1; fi
-          printf '\n---\n**Install:** download **neva.dmg** below, open it and drag neva to Applications. The first time, macOS asks you to allow it in System Settings → Privacy & Security → Open Anyway (the app isn'"'"'t signed by Apple).\n\n**Updating:** the app offers new versions in its sidebar. Built from source? In the project folder: `git pull && ./build.sh --install`\n' >> notes.md
+          printf '\n---\n**Install:** download **neva.dmg** below, open it and drag Neva to Applications. The first time, macOS asks you to allow it in System Settings → Privacy & Security → Open Anyway (the app isn'"'"'t signed by Apple).\n\n**Updating:** the app offers new versions in its sidebar. Built from source? In the project folder: `git pull && ./build.sh --install`\n' >> notes.md
           cat notes.md
 
       - name: Publish the release
@@ -45,7 +45,7 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --notes-file notes.md
           else
-            gh release create "$TAG" --verify-tag --title "neva ${TAG#v}" --notes-file notes.md
+            gh release create "$TAG" --verify-tag --title "Neva ${TAG#v}" --notes-file notes.md
           fi
 
   dmg:
@@ -67,5 +67,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         # YT-Music.dmg: the same app for copies still called YT Music (their updater looks
-        # for that name); it renames itself to neva the first time it opens.
+        # for that name); it renames itself to Neva the first time it opens.
         run: gh release upload "$TAG" dist/neva.dmg dist/YT-Music.dmg --clobber
