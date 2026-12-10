@@ -29,9 +29,9 @@ struct CollectionView: View {
     /// The same for music videos' albums (rows loaded further down).
     @ViewState var askedAlbums: Set<String> = []
 
-    private var isAlbum: Bool { target.kind == "album" }
-    private var isMix: Bool { target.kind == "mix" }
-    private var isPodcast: Bool { target.kind == "podcast" }
+    private var isAlbum: Bool { target.kind == .album }
+    private var isMix: Bool { target.kind == .mix }
+    private var isPodcast: Bool { target.kind == .podcast }
 
     /// Checks again on ⌘R and when the app comes back to the screen.
     private var taskKey: String {
@@ -114,7 +114,7 @@ struct CollectionView: View {
                                        remove: { item in
                                            guard let v = item.videoId else { return }
                                            withAnimation { tracks.removeAll { $0.id == item.id } }
-                                           app.engine.rate(videoId: v, status: "INDIFFERENT")
+                                           app.engine.rate(videoId: v, status: .indifferent)
                                        },
                                        move: { _, _ in })
         }
@@ -168,7 +168,7 @@ struct CollectionView: View {
     private var typeLabel: String {
         if isAlbum, let first = page?.header?.subtitle.components(separatedBy: " • ").first, !first.isEmpty { return first }
         if isMix { return "Mix" }
-        return target.kind == "podcast" ? "Podcast" : M.t("Çalma Listesi", "Playlist")
+        return target.kind == .podcast ? "Podcast" : M.t("Çalma Listesi", "Playlist")
     }
 
     private var metaLine: String {
@@ -192,7 +192,9 @@ struct CollectionView: View {
     }
 
     private var header: some View {
-        HStack(alignment: .bottom, spacing: d.v(18, 26)) {
+        // The cover sits on the text's baseline; with a long description opened, the text
+        // grows well past the cover, so the two are centred on each other instead.
+        HStack(alignment: aboutOpen ? .center : .bottom, spacing: d.v(18, 26)) {
             Group {
                 if isLiked {
                     ZStack {
@@ -309,7 +311,7 @@ struct CollectionView: View {
     }
 
     private var extraSections: [Shelf] {
-        (page?.sections ?? []).filter { $0.id != trackSectionID && $0.layout != "top" }
+        (page?.sections ?? []).filter { $0.id != trackSectionID && $0.layout != .top }
     }
 
     // MARK: Library
@@ -317,7 +319,7 @@ struct CollectionView: View {
     /// This album or someone else's playlist, as the library keeps it; nil where the page
     /// can't be kept (mixes, the account's own playlists, Beğenilen müzikler, signed out).
     private var libraryItem: MediaItem? {
-        guard app.engine.loggedIn, ["album", "playlist", "podcast"].contains(target.kind),
+        guard app.engine.loggedIn, [.album, .playlist, .podcast].contains(target.kind),
               !isMix, !isLiked, target.coverArtist == nil,
               let h = page?.header, h.editable != true else { return nil }
         let id = target.browseId
@@ -327,13 +329,13 @@ struct CollectionView: View {
             guard id.hasPrefix("MPSP") else { return nil }
         } else {
             let pid = id.hasPrefix("VL") ? String(id.dropFirst(2)) : id
-            guard id.hasPrefix("VL"), !pid.isEmpty, pid != "LM", pid != "SE", !pid.hasPrefix("RD") else { return nil }
+            guard id.hasPrefix("VL"), !pid.isEmpty, pid != "LM", pid != "SE", !PlaylistID.isMix(pid) else { return nil }
         }
         // Written as the library's own cards are: who made it, and an album's year.
         let year = h.subtitle.components(separatedBy: " • ").last { $0.count == 4 && Int($0) != nil }
         let by = h.strapline.isEmpty ? h.subtitle : h.strapline
         let subtitle = isAlbum ? [by, year].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " • ") : by
-        return MediaItem(uid: "page-\(id)", kind: isAlbum ? "album" : (isPodcast ? "podcast" : "playlist"), title: title,
+        return MediaItem(uid: "page-\(id)", kind: isAlbum ? .album : (isPodcast ? .podcast : .playlist), title: title,
                          subtitle: subtitle, thumbnail: h.thumbnail ?? target.cover, videoId: nil, browseId: id, params: nil,
                          playlistId: isAlbum ? playlistId(inEndpoint: h.play) : nil, artists: h.artists,
                          album: nil, duration: nil, explicit: false, play: h.play, wide: false, color: nil)
@@ -408,7 +410,7 @@ struct CollectionView: View {
     }
 
     private func apply(_ p: BrowsePage) {
-        let main = p.sections.first { $0.layout == "list" && $0.hasTracks }
+        let main = p.sections.first { $0.layout == .list && $0.hasTracks }
         trackSectionID = main?.id
         tracks = (main?.items ?? []).filter(\.isTrack)
         continuation = main?.continuation

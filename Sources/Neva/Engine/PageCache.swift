@@ -32,7 +32,9 @@ final class PageCache {
     private var entries: [String: Entry] = [:]
     /// Least recently stored first.
     private var order: [String] = []
-    private let limit = 60
+    /// The home page and New Releases keep the artist and album pages they read here too
+    /// (some 40 at a time), so there is room for those and the pages opened.
+    private let limit = 120
     private let searchLimit = 10
 
     private init() {}

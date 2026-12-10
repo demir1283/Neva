@@ -17,7 +17,7 @@ enum SleepChoices {
     static var turnOff: String { M.t("Zamanlayıcıyı kapat", "Turn off timer") }
 
     /// "23 dk" / "şarkı sonu": what's left, for the player bar.
-    static func remaining(_ timer: YTMusic.SleepTimer, at now: Date) -> String {
+    static func remaining(_ timer: AudioSettings.SleepTimer, at now: Date) -> String {
         switch timer {
         case .off: return ""
         case .endOfSong: return M.t("şarkı sonu", "end of song")
@@ -120,7 +120,7 @@ private struct SleepPanel: View {
         .frame(width: 260)
     }
 
-    private func status(_ timer: YTMusic.SleepTimer, at now: Date) -> String {
+    private func status(_ timer: AudioSettings.SleepTimer, at now: Date) -> String {
         switch timer {
         case .off:
             return M.t("Süre dolunca ses yavaşça kısılıp çalma durur.",

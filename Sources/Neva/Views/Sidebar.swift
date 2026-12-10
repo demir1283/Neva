@@ -31,7 +31,7 @@ struct Sidebar: View {
                 Section {
                     ForEach(engine.library.playlists.filter { $0.browseId != "VLLM" && $0.browseId != "VLSE" }) { item in
                         let target = BrowseTarget(browseId: item.browseId ?? "", params: item.params,
-                                                  kind: "playlist", title: item.title)
+                                                  kind: .playlist, title: item.title)
                         SidebarRow(title: item.title, systemImage: "music.note.list", artwork: item.thumbnail,
                                    isSelected: app.section == .playlist(target)) {
                             app.select(.playlist(target))

@@ -30,20 +30,25 @@ final class Inbox {
 
     private var seen: Set<String>
     private static let seenKey = "inboxSeen"
-    /// The list being made, if any: whoever asks meanwhile (the bell, the home page) waits
-    /// for it instead of making another.
-    @ObservationIgnored private var building: Task<[MediaItem], Never>?
+    /// The list being made, if any, and the session it is for: whoever asks meanwhile (the
+    /// bell, the home page) waits for it instead of making another. The task itself stores
+    /// the list it made, so a waiter finds it in place as soon as the task is done.
+    @ObservationIgnored private var building: (session: Int, task: Task<Void, Never>)?
     /// The engine session (YTMusic.sessionID) the list was made for: a list made before the
     /// account changed or reconnected is never handed out as this account's.
     @ObservationIgnored private var builtFor = -1
     private static let interval: UInt64 = 30 * 60 * 1_000_000_000
     @ObservationIgnored private var loop: Task<Void, Never>?
+    /// What the user said not to recommend, asked for each time a list is made. Given by
+    /// the app at `start`, so the engine doesn't reach up into the app layer for it.
+    @ObservationIgnored private var hiddenKeys: @MainActor () -> Set<String> = { [] }
 
     private init() {
         seen = Set(UserDefaults.standard.stringArray(forKey: Self.seenKey) ?? [])
     }
 
-    func start() {
+    func start(hidden: @escaping @MainActor () -> Set<String>) {
+        hiddenKeys = hidden
         guard loop == nil else { return }
         loop = Task { [weak self] in
             // After the home page has had its turn.
@@ -80,24 +85,35 @@ final class Inbox {
         let engine = YTMusic.shared
         guard engine.loggedIn else { return }
         let session = engine.sessionID
-        // Whoever asks while a list is being made waits for it; if it was made for an
-        // earlier session, a new one is made after it.
-        while let running = building {
-            _ = await running.value
-            if builtFor == session { return }
+        // Whoever asks while a list is being made waits for it, once. (Waiting again and
+        // again on the same task spun the main thread forever: a finished task answers at
+        // once, without letting its maker store the list.)
+        if let running = building {
+            await running.task.value
+            if running.session == session { return }
+        }
+        // Made for an earlier session: a new one, unless another caller started it meanwhile.
+        if let running = building, running.session == session {
+            await running.task.value
+            return
         }
         loading = true
-        let hidden = AppModel.shared.hiddenKeys
-        let task = Task { await Self.build(engine, hidden: hidden) }
-        building = task
-        let list = await task.value
-        building = nil
-        loading = false
-        items = list
-        loadedAt = Date()
-        builtFor = session
-        unseen = list.filter { !seen.contains($0.uid) }.count
-        EngineLog.write("Bildirim zili: \(list.count) öğe, \(unseen) yeni")
+        let hidden = hiddenKeys()
+        let task = Task { @MainActor [weak self] in
+            let list = await Self.build(engine, hidden: hidden)
+            guard let self else { return }
+            self.items = list
+            self.loadedAt = Date()
+            self.builtFor = session
+            self.unseen = list.filter { !self.seen.contains($0.uid) }.count
+            EngineLog.write("Bildirim zili: \(list.count) öğe, \(self.unseen) yeni")
+            if self.building?.session == session {
+                self.building = nil
+                self.loading = false
+            }
+        }
+        building = (session, task)
+        await task.value
     }
 
     func isNew(_ item: MediaItem) -> Bool { !seen.contains(item.uid) }
@@ -141,7 +157,7 @@ final class Inbox {
         let followedKeys = Set(subs.map { ListeningProfile.key($0.title) })
         let newPages = [await localNewTask, await worldNewTask].compactMap { $0 }
         var newReleases: [MediaItem] = []
-        for item in newPages.flatMap({ $0.sections.flatMap(\.items) }) where item.kind == "album" && wanted(item) {
+        for item in newPages.flatMap({ $0.sections.flatMap(\.items) }) where item.kind == .album && wanted(item) {
             let byFollowed = item.artists.contains { followedIds.contains($0.id) || followedKeys.contains(ListeningProfile.key($0.name)) }
             guard byFollowed, !newReleases.contains(where: { $0.recommendationKey == item.recommendationKey }) else { continue }
             var r = item

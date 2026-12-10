@@ -23,7 +23,7 @@ struct BrowsePageView: View {
         default:
             // YouTube Music's own pages and mood categories are shelves of covers;
             // "see all" pages are one wrapping grid.
-            if target.kind == "category" || target.browseId.hasPrefix("FEmusic_") { return .shelves }
+            if target.kind == .category || target.browseId.hasPrefix("FEmusic_") { return .shelves }
             return .cardGrid
         }
     }
@@ -47,15 +47,15 @@ struct BrowsePageView: View {
             LazyVStack(alignment: .leading, spacing: d.sectionGap) {
                 if let page = current {
                     let single = page.sections.count == 1
-                    ForEach(page.sections) { s in
+                    ForEach(page.sections.filter(app.hasVisibleItems)) { s in
                         VStack(alignment: .leading, spacing: 0) {
-                            if s.layout == "cards" && single {
+                            if s.layout == .cards && single {
                                 VStack(alignment: .leading, spacing: d.v(10, 12)) {
                                     if !s.title.isEmpty { SectionTitle(title: s.title).padding(.horizontal, d.pad) }
                                     // A screenful, then more on request (and the next pages).
                                     PagedCardGrid(items: s.items, startRows: 4, title: s.title, continuation: s.continuation)
                                 }
-                            } else if s.layout == "list" && s.hasTracks {
+                            } else if s.layout == .list && s.hasTracks {
                                 TrackListSection(section: s, limit: single ? 300 : 10, numbered: target.browseId == "FEmusic_charts")
                             } else {
                                 ShelfView(section: s)

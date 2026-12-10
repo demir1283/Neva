@@ -10,7 +10,7 @@ enum LinkRoute: Equatable {
     /// A YouTube Mix or radio ("RD…"): played, as it has no page of its own.
     case mix(String)
     /// An album, artist, podcast or other page.
-    case browse(id: String, kind: String)
+    case browse(id: String, kind: MediaKind)
     case search(String)
     /// A YouTube link the app doesn't read itself.
     case resolve(String)
@@ -56,7 +56,7 @@ enum LinkRoute: Equatable {
             return forPage(parts[1], pageType: nil)
         case "channel":
             guard parts.count > 1, parts[1].hasPrefix("UC") else { return .resolve(url.absoluteString) }
-            return .browse(id: parts[1], kind: "artist")
+            return .browse(id: parts[1], kind: .artist)
         case "search", "results":
             guard let q = query["q"] ?? query["search_query"], !q.isEmpty else { return nil }
             return .search(q)
@@ -77,16 +77,16 @@ enum LinkRoute: Equatable {
     static func forPage(_ id: String, pageType: String?) -> LinkRoute {
         if id.hasPrefix("VL") { return forPlaylist(id) }
         switch pageType ?? "" {
-        case "MUSIC_PAGE_TYPE_ALBUM", "MUSIC_PAGE_TYPE_AUDIOBOOK": return .browse(id: id, kind: "album")
+        case "MUSIC_PAGE_TYPE_ALBUM", "MUSIC_PAGE_TYPE_AUDIOBOOK": return .browse(id: id, kind: .album)
         case "MUSIC_PAGE_TYPE_PLAYLIST": return forPlaylist(id)
-        case "MUSIC_PAGE_TYPE_ARTIST", "MUSIC_PAGE_TYPE_USER_CHANNEL": return .browse(id: id, kind: "artist")
-        case "MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE": return .browse(id: id, kind: "podcast")
+        case "MUSIC_PAGE_TYPE_ARTIST", "MUSIC_PAGE_TYPE_USER_CHANNEL": return .browse(id: id, kind: .artist)
+        case "MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE": return .browse(id: id, kind: .podcast)
         default: break
         }
-        if id.hasPrefix("MPRE") { return .browse(id: id, kind: "album") }
-        if id.hasPrefix("MPSP") { return .browse(id: id, kind: "podcast") }
-        if id.hasPrefix("UC") { return .browse(id: id, kind: "artist") }
-        return .browse(id: id, kind: "browse")
+        if id.hasPrefix("MPRE") { return .browse(id: id, kind: .album) }
+        if id.hasPrefix("MPSP") { return .browse(id: id, kind: .podcast) }
+        if id.hasPrefix("UC") { return .browse(id: id, kind: .artist) }
+        return .browse(id: id, kind: .browse)
     }
 
     /// A link typed or pasted into the search field: only a real YouTube address counts
@@ -105,9 +105,9 @@ enum LinkRoute: Equatable {
         case .mix: return M.t("Mix'i çal", "Play mix")
         case .browse(_, let kind):
             switch kind {
-            case "album": return M.t("Albüm", "Album")
-            case "artist": return M.t("Sanatçı ya da kanal", "Artist or channel")
-            case "podcast": return "Podcast"
+            case .album: return M.t("Albüm", "Album")
+            case .artist: return M.t("Sanatçı ya da kanal", "Artist or channel")
+            case .podcast: return "Podcast"
             default: return M.t("Sayfa", "Page")
             }
         case .search: return M.t("Ara", "Search")

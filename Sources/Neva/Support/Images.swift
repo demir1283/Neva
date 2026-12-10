@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import ImageIO
+import os
 
 /// Downloads images and keeps them in memory while the app runs (64 MB in all), so a cover
 /// scrolled past or seen on another page shows again without being downloaded again.
@@ -10,30 +11,39 @@ import ImageIO
 /// hundred fit in 24 MB) and the decoded, shrunk pictures (large: a card is half a MB, so
 /// 40 MB holds only the most recent ones). A cover dropped from the second is decoded again
 /// from the first in a few milliseconds, off the main thread, instead of downloaded.
-final class ImageLoader: @unchecked Sendable {
+final class ImageLoader: Sendable {
     static let shared = ImageLoader()
 
     private let session: URLSession
 
     /// One picture per address: the largest size asked for so far.
-    private final class Cached {
+    fileprivate final class Cached {
         let image: NSImage
         /// The size it was decoded for (an original smaller than that comes out smaller).
         let asked: Int
         init(_ image: NSImage, asked: Int) { self.image = image; self.asked = asked }
     }
 
-    private let pictures: NSCache<NSString, Cached> = {
-        let c = NSCache<NSString, Cached>()
-        c.totalCostLimit = 40 * 1024 * 1024
-        return c
-    }()
+    /// The two caches. NSCache is safe to use from any thread (Apple's documentation), but
+    /// isn't marked Sendable, nor are the pictures in it: this small holder is the one
+    /// place that vouches for them, so the loader itself is checked by the compiler.
+    fileprivate final class Memory: @unchecked Sendable {
+        let pictures: NSCache<NSString, Cached> = {
+            let c = NSCache<NSString, Cached>()
+            c.totalCostLimit = 40 * 1024 * 1024
+            return c
+        }()
+        let files: NSCache<NSString, NSData> = {
+            let c = NSCache<NSString, NSData>()
+            c.totalCostLimit = 24 * 1024 * 1024
+            return c
+        }()
+    }
+    private let memory = Memory()
 
-    private let files: NSCache<NSString, NSData> = {
-        let c = NSCache<NSString, NSData>()
-        c.totalCostLimit = 24 * 1024 * 1024
-        return c
-    }()
+    /// Downloads under way, by address: a second caller for the same picture waits for the
+    /// first download instead of starting another (a cover shown in two rows at once).
+    private let inflight = OSAllocatedUnfairLock<[String: Task<Data?, Never>]>(initialState: [:])
 
     private init() {
         let config = URLSessionConfiguration.ephemeral
@@ -45,19 +55,19 @@ final class ImageLoader: @unchecked Sendable {
 
     /// The decoded picture already in memory, if it is sharp enough for `maxPixel`.
     func cached(_ url: String, maxPixel: Int = 0) -> NSImage? {
-        guard let c = pictures.object(forKey: url as NSString) else { return nil }
+        guard let c = memory.pictures.object(forKey: url as NSString) else { return nil }
         return c.asked * 5 >= maxPixel * 4 ? c.image : nil
     }
 
     /// In memory in either form: it shows without a download (and without a fade).
     func isKept(_ url: String) -> Bool {
-        pictures.object(forKey: url as NSString) != nil || files.object(forKey: url as NSString) != nil
+        memory.pictures.object(forKey: url as NSString) != nil || memory.files.object(forKey: url as NSString) != nil
     }
 
     private func remember(_ image: NSImage, url: String, asked: Int) {
-        if let old = pictures.object(forKey: url as NSString), old.asked >= asked { return }
+        if let old = memory.pictures.object(forKey: url as NSString), old.asked >= asked { return }
         let px = image.representations.first.map { $0.pixelsWide * $0.pixelsHigh } ?? Int(image.size.width * image.size.height)
-        pictures.setObject(Cached(image, asked: asked), forKey: url as NSString, cost: max(1, px) * 4)
+        memory.pictures.setObject(Cached(image, asked: asked), forKey: url as NSString, cost: max(1, px) * 4)
     }
 
     /// `maxPixel`: the longest side the image is shown at, in pixels. The picture is
@@ -65,15 +75,12 @@ final class ImageLoader: @unchecked Sendable {
     /// shown as a small thumbnail doesn't keep megabytes of pixels in memory.
     func load(_ url: String, maxPixel: Int = 720) async -> NSImage? {
         if let img = cached(url, maxPixel: maxPixel) { return img }
-        if let kept = files.object(forKey: url as NSString), let img = Self.decode(kept as Data, maxPixel: maxPixel) {
+        if let kept = memory.files.object(forKey: url as NSString), let img = Self.decode(kept as Data, maxPixel: maxPixel) {
             remember(img, url: url, asked: maxPixel)
             return img
         }
-        var data = await download(url)
-        // Some resized thumbnail variants don't exist: fall back to the original size.
-        if data == nil, let base = Self.unsized(url), base != url { data = await download(base) }
-        guard let data, let img = Self.decode(data, maxPixel: maxPixel) else { return nil }
-        files.setObject(data as NSData, forKey: url as NSString, cost: data.count)
+        guard let data = await fetch(url), let img = Self.decode(data, maxPixel: maxPixel) else { return nil }
+        memory.files.setObject(data as NSData, forKey: url as NSString, cost: data.count)
         remember(img, url: url, asked: maxPixel)
         return img
     }
@@ -90,6 +97,28 @@ final class ImageLoader: @unchecked Sendable {
         ] as [CFString: Any] as CFDictionary
         guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else { return nil }
         return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+    }
+
+    /// The file at `url`, downloaded once however many ask for it at the same time. The
+    /// download is a task of its own, so a caller that goes away (its row scrolled off)
+    /// doesn't cancel it for the others still waiting.
+    private func fetch(_ url: String) async -> Data? {
+        let task: Task<Data?, Never> = inflight.withLock { inflight in
+            if let running = inflight[url] { return running }
+            let started = Task<Data?, Never>.detached(priority: .userInitiated) { [self] in
+                var data = await download(url)
+                // Some resized thumbnail variants don't exist: fall back to the original size.
+                if data == nil, let base = Self.unsized(url), base != url { data = await download(base) }
+                return data
+            }
+            inflight[url] = started
+            return started
+        }
+        let data = await task.value
+        inflight.withLock { inflight in
+            if inflight[url] == task { inflight[url] = nil }
+        }
+        return data
     }
 
     private func download(_ url: String) async -> Data? {

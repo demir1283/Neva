@@ -1,22 +1,6 @@
 import SwiftUI
 import Observation
 
-struct BrowseTarget: Hashable {
-    var browseId: String
-    var params: String?
-    var kind: String
-    var title: String?
-    /// Set on an artist's popular songs list: the page gets a made cover with the artist's
-    /// name ("<Artist> · Popüler şarkılar") instead of a picture.
-    var coverArtist: String? = nil
-    /// A mix's page (kind "mix", `params` its play endpoint): its cover and subtitle,
-    /// which no YouTube Music page gives.
-    var cover: String? = nil
-    var about: String? = nil
-
-    static let likedSongs = BrowseTarget(browseId: "VLLM", params: nil, kind: "playlist", title: M.t("Beğenilen Müzikler", "Liked Music"))
-}
-
 /// Top-level destinations in the sidebar.
 enum SidebarItem: Hashable {
     case search
@@ -69,12 +53,12 @@ enum SidebarItem: Hashable {
     /// Generic YouTube Music browse page behind this item, if any.
     var browseTarget: BrowseTarget? {
         switch self {
-        case .explore: return BrowseTarget(browseId: "FEmusic_explore", params: nil, kind: "browse", title: title)
-        case .charts: return BrowseTarget(browseId: "FEmusic_charts", params: nil, kind: "browse", title: title)
-        case .moods: return BrowseTarget(browseId: "FEmusic_moods_and_genres", params: nil, kind: "browse", title: title)
-        case .newReleases: return BrowseTarget(browseId: "FEmusic_new_releases", params: nil, kind: "browse", title: title)
-        case .podcasts: return BrowseTarget(browseId: "FEmusic_podcasts", params: nil, kind: "browse", title: title)
-        case .history: return BrowseTarget(browseId: "FEmusic_history", params: nil, kind: "browse", title: title)
+        case .explore: return BrowseTarget(browseId: "FEmusic_explore", params: nil, kind: .browse, title: title)
+        case .charts: return BrowseTarget(browseId: "FEmusic_charts", params: nil, kind: .browse, title: title)
+        case .moods: return BrowseTarget(browseId: "FEmusic_moods_and_genres", params: nil, kind: .browse, title: title)
+        case .newReleases: return BrowseTarget(browseId: "FEmusic_new_releases", params: nil, kind: .browse, title: title)
+        case .podcasts: return BrowseTarget(browseId: "FEmusic_podcasts", params: nil, kind: .browse, title: title)
+        case .history: return BrowseTarget(browseId: "FEmusic_history", params: nil, kind: .browse, title: title)
         case .liked: return .likedSongs
         case .playlist(let t): return t
         default: return nil
@@ -201,6 +185,13 @@ final class AppModel {
     /// every page at once and stay out of the home page.
     private(set) var hiddenKeys: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "hiddenRecommendations") ?? [])
 
+    /// A page row still has something to show: not every item in it was hidden. A song list
+    /// keeps its hidden songs (faded, with a mark), and a row empty to begin with stays as it was.
+    func hasVisibleItems(_ s: Shelf) -> Bool {
+        if s.items.isEmpty || hiddenKeys.isEmpty || (s.layout == .list && s.hasTracks) { return true }
+        return s.items.contains { !hiddenKeys.contains($0.recommendationKey) }
+    }
+
     /// What each hidden item was, for the list in Settings → Privacy (items hidden before
     /// 2.8 have no entry and show as an older record).
     struct HiddenInfo: Codable, Equatable {
@@ -247,7 +238,7 @@ final class AppModel {
     func notInterested(_ entry: QueueEntry) {
         guard let v = entry.videoId else { return }
         withAnimation(.soft) {
-            engine.rate(videoId: v, status: "DISLIKE")
+            engine.rate(videoId: v, status: .dislike)
             _ = hiddenKeys.insert(v)
             hiddenInfo[v] = HiddenInfo(title: entry.title, subtitle: entry.subtitle, thumbnail: entry.thumbnail, date: Date())
         }
@@ -271,12 +262,12 @@ final class AppModel {
             _ = hiddenKeys.remove(key)
             hiddenInfo[key] = nil
         }
-        if engine.isDisliked(key) { engine.rate(videoId: key, status: "INDIFFERENT") }
+        if engine.isDisliked(key) { engine.rate(videoId: key, status: .indifferent) }
         saveHidden()
     }
 
     func unhideAll() {
-        for key in hiddenKeys where engine.isDisliked(key) { engine.rate(videoId: key, status: "INDIFFERENT") }
+        for key in hiddenKeys where engine.isDisliked(key) { engine.rate(videoId: key, status: .indifferent) }
         withAnimation(.soft) {
             hiddenKeys = []
             hiddenInfo = [:]
@@ -331,23 +322,23 @@ final class AppModel {
     /// album, else its artist's or channel's page. A mix (no page on YouTube Music) opens
     /// the app's own page of its songs. Playing is the play button's job.
     func open(_ item: MediaItem) {
-        if item.kind == "artistradio", let id = item.browseId, id.hasPrefix("UC") {
+        if item.kind == .artistRadio, let id = item.browseId, id.hasPrefix("UC") {
             openArtist(id)
             return
         }
         // Mixes (the app's artist mixes, YouTube Mixes): the songs the mix starts with.
-        if item.kind == "mix", let ep = item.play ?? item.playlistId.map({ watchPlaylistEndpoint($0) }) {
-            push(BrowseTarget(browseId: item.playlistId ?? item.uid, params: ep, kind: "mix", title: item.title,
+        if item.kind == .mix, let ep = item.play ?? item.playlistId.map({ watchPlaylistEndpoint($0) }) {
+            push(BrowseTarget(browseId: item.playlistId ?? item.uid, params: ep, kind: .mix, title: item.title,
                               cover: item.thumbnail, about: item.subtitle))
             return
         }
-        if item.kind == "mix" || item.kind == "artistradio" {
+        if item.kind == .mix || item.kind == .artistRadio {
             play(item)
             return
         }
         // Songs and videos: their album. (Some carry a channel/browse id too, which would
         // open an empty page.)
-        if item.isTrack && ["song", "video", "unknown"].contains(item.kind), let vid = item.videoId {
+        if item.isTrack && [.song, .video, .unknown].contains(item.kind), let vid = item.videoId {
             if let album = item.album?.id {
                 openAlbum(album)
                 return
@@ -362,7 +353,7 @@ final class AppModel {
                     play(item)
                 }
             }
-        } else if item.isTrack && item.kind == "episode" {
+        } else if item.isTrack && item.kind == .episode {
             play(item)
         } else if let id = item.browseId, id.hasPrefix("MPED") {
             // Episode page: nothing to show there, play the episode itself.
@@ -371,28 +362,28 @@ final class AppModel {
         } else if let id = item.browseId {
             // A podcast keeps its card's cover: some show pages come without one.
             push(BrowseTarget(browseId: id, params: item.params, kind: item.kind, title: item.title,
-                              cover: item.kind == "podcast" ? item.thumbnail : nil))
+                              cover: item.kind == .podcast ? item.thumbnail : nil))
         } else if item.isTrack {
             play(item)
         }
     }
 
     func openArtist(_ id: String) {
-        push(BrowseTarget(browseId: id, params: nil, kind: "artist", title: nil))
+        push(BrowseTarget(browseId: id, params: nil, kind: .artist, title: nil))
     }
 
     func openAlbum(_ id: String) {
-        push(BrowseTarget(browseId: id, params: nil, kind: "album", title: nil))
+        push(BrowseTarget(browseId: id, params: nil, kind: .album, title: nil))
     }
 
     func openMore(_ more: MoreLink, title: String, artist: String? = nil) {
         if let id = more.browseId {
-            let kind: String
+            let kind: MediaKind
             switch more.pageType ?? "" {
-            case "MUSIC_PAGE_TYPE_ALBUM": kind = "album"
-            case "MUSIC_PAGE_TYPE_PLAYLIST": kind = "playlist"
-            case "MUSIC_PAGE_TYPE_ARTIST", "MUSIC_PAGE_TYPE_USER_CHANNEL": kind = "artist"
-            default: kind = "browse"
+            case "MUSIC_PAGE_TYPE_ALBUM": kind = .album
+            case "MUSIC_PAGE_TYPE_PLAYLIST": kind = .playlist
+            case "MUSIC_PAGE_TYPE_ARTIST", "MUSIC_PAGE_TYPE_USER_CHANNEL": kind = .artist
+            default: kind = .browse
             }
             push(BrowseTarget(browseId: id, params: more.params, kind: kind, title: title, coverArtist: artist))
         } else if let q = more.query {
@@ -453,7 +444,7 @@ final class AppModel {
         case .mix(let id):
             engine.play(endpoint: watchPlaylistEndpoint(id))
         case .playlist(let id):
-            push(BrowseTarget(browseId: "VL" + id, params: nil, kind: "playlist", title: nil))
+            push(BrowseTarget(browseId: "VL" + id, params: nil, kind: .playlist, title: nil))
         case .browse(let id, let kind):
             push(BrowseTarget(browseId: id, params: nil, kind: kind, title: nil))
         case .search(let q):
@@ -494,7 +485,7 @@ final class AppModel {
 
     func play(_ item: MediaItem, context: String? = nil) {
         // An artist's radio (home page stations): YouTube Music's own radio for the artist.
-        if item.kind == "artistradio", let id = item.browseId {
+        if item.kind == .artistRadio, let id = item.browseId {
             Task {
                 guard let page = try? await engine.browse(id, params: nil),
                       let ep = page.header?.radio ?? page.header?.shuffle ?? page.header?.play else { return }
@@ -525,9 +516,9 @@ final class AppModel {
     /// artist page (a playlist), or that list's first song, or the page's own play button.
     func playPopular(artistId: String) {
         Task {
-            guard let artist = try? await self.page(for: BrowseTarget(browseId: artistId, params: nil, kind: "artist", title: nil))
+            guard let artist = try? await self.page(for: BrowseTarget(browseId: artistId, params: nil, kind: .artist, title: nil))
             else { return }
-            let songs = artist.sections.first { $0.layout == "list" && $0.hasTracks }
+            let songs = artist.sections.first { $0.layout == .list && $0.hasTracks }
             if let list = songs?.more?.browseId, list.hasPrefix("VL") {
                 engine.play(endpoint: watchPlaylistEndpoint(String(list.dropFirst(2))), context: nil)
             } else if let first = songs?.items.first(where: { $0.isTrack }) {
@@ -541,11 +532,11 @@ final class AppModel {
     /// An artist's popular songs: the full list behind "Popular songs" on their page, or
     /// the few the page shows. Pages come from memory when recently opened.
     func popularSongs(artistId: String) async -> [MediaItem] {
-        guard let artist = try? await page(for: BrowseTarget(browseId: artistId, params: nil, kind: "artist", title: nil))
+        guard let artist = try? await page(for: BrowseTarget(browseId: artistId, params: nil, kind: .artist, title: nil))
         else { return [] }
-        let songs = artist.sections.first { $0.layout == "list" && $0.hasTracks }
+        let songs = artist.sections.first { $0.layout == .list && $0.hasTracks }
         if let list = songs?.more?.browseId, list.hasPrefix("VL"),
-           let full = try? await page(for: BrowseTarget(browseId: list, params: nil, kind: "playlist", title: nil)) {
+           let full = try? await page(for: BrowseTarget(browseId: list, params: nil, kind: .playlist, title: nil)) {
             let tracks = full.sections.flatMap(\.items).filter(\.isTrack)
             if !tracks.isEmpty { return tracks }
         }
@@ -589,7 +580,7 @@ final class AppModel {
     /// podcasts as a whole or mood categories).
     func canQueue(_ item: MediaItem) -> Bool {
         if item.isTrack { return true }
-        guard !["artist", "artistradio", "podcast", "category"].contains(item.kind) else { return false }
+        guard ![.artist, .artistRadio, .podcast, .category].contains(item.kind) else { return false }
         return item.play != nil || item.playlistId != nil || item.browseId != nil
     }
 
@@ -649,59 +640,15 @@ final class AppModel {
 
     // MARK: Data
 
-    /// YouTube Music no longer serves "FEmusic_podcasts" (404). Try the podcasts page ids
-    /// it uses now, then fall back to the home page's own "Podcast'ler" chip — the same
-    /// feed the website shows for podcasts.
-    private func podcastsPage() async throws -> BrowsePage {
-        for id in ["FEmusic_non_music_audio", "FEmusic_podcasts"] {
-            if let p = try? await engine.browse(id, params: nil), !p.sections.isEmpty { return p }
-        }
-        let home = try await engine.home(params: nil)
-        let tr = Locale(identifier: "tr_TR")
-        if let chip = home.chips.first(where: { $0.title.lowercased(with: tr).contains("podcast") }),
-           chip.params != nil || chip.browseId != nil {
-            return try await engine.home(params: chip.params, browseId: chip.browseId)
-        }
-        throw EngineError.js(M.t("Bu hesapta podcast sayfası bulunamadı.", "No podcast page was found for this account."))
-    }
-
-    /// The page from memory while it is current (see PageCache), otherwise fetched again.
+    /// The page from memory while it is current, otherwise fetched again (YTMusic.page).
     /// `force`: fetch it in any case.
     func page(for target: BrowseTarget, force: Bool = false) async throws -> BrowsePage {
-        let key = PageCache.page(target)
-        let cache = PageCache.shared
-        if !force, cache.isFresh(key), let kept = cache.value(key, as: BrowsePage.self) { return kept }
-        var page: BrowsePage
-        if target.kind == "mix" {
-            page = try await engine.mixPage(target)
-        } else if target.browseId == "FEmusic_podcasts" {
-            page = try await podcastsPage()
-        } else {
-            page = try await engine.browse(target.browseId, params: target.params)
-            if let shape = page.shape {
-                EngineLog.write("Sayfa \(target.browseId)\(target.params == nil ? "" : " (params)"): "
-                                + "\(page.sections.isEmpty ? "boş, içinde: " : "")\(shape)")
-            }
-        }
-        // A mix YouTube Music builds as it plays (Supermix'im…): its page comes without songs,
-        // so they come from the queue it would play, under the page's own title and cover.
-        if target.kind != "mix", target.browseId.hasPrefix("VLRD"),
-           !page.sections.contains(where: { $0.layout == "list" && $0.hasTracks }) {
-            let list = String(target.browseId.dropFirst(2))
-            let h = page.header
-            let mix = BrowseTarget(browseId: list, params: h?.play ?? watchPlaylistEndpoint(list), kind: "mix",
-                                   title: h?.title ?? target.title, cover: h?.thumbnail, about: h?.subtitle)
-            if let songs = try? await engine.mixPage(mix), songs.sections.contains(where: \.hasTracks) {
-                page = songs
-            }
-        }
-        cache.store(page, for: key, lifetime: PageCache.lifetime(for: target, page))
-        return page
+        try await engine.page(for: target, force: force)
     }
 
     /// The page kept in memory, current or not (shown at once while a newer one loads).
     func keptPage(for target: BrowseTarget) -> BrowsePage? {
-        PageCache.shared.value(PageCache.page(target), as: BrowsePage.self)
+        engine.keptPage(for: target)
     }
 
     // MARK: Refresh (⌘R)

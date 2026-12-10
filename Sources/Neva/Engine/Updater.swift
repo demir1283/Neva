@@ -9,9 +9,10 @@ import Observation
 /// installed:
 /// - Built from source (build.sh records the folder): `git pull --ff-only`, then
 ///   `./build.sh` — which quits this copy and opens the new one.
-/// - From the .dmg: the release's `neva.dmg` is downloaded, its app put in place of this
-///   one, and the app opens again. Downloaded by the app itself, it isn't quarantined, so
-///   macOS doesn't ask again.
+/// - From the .dmg: the release's `neva.dmg` is downloaded, checked against its signature
+///   (`neva.dmg.sig`, see UpdateSignature), its app put in place of this one, and the app
+///   opens again. Downloaded by the app itself, it isn't quarantined, so macOS doesn't ask
+///   again. A release without a valid signature is only offered as a link to its page.
 @MainActor @Observable
 final class Updater {
     static let shared = Updater()
@@ -22,6 +23,8 @@ final class Updater {
         let url: URL
         /// The release's disk image, when it has one.
         var dmg: URL? = nil
+        /// Its signature ("<image>.sig"), when the release has one.
+        var signature: URL? = nil
     }
 
     /// The disk image attached to a release (GitHub's `assets`), by its fixed name (in any
@@ -31,11 +34,18 @@ final class Updater {
     nonisolated static let dmgName = "neva.dmg"
     nonisolated static let oldDmgName = "YT-Music.dmg"
     nonisolated static func dmgAsset(in release: [String: Any]) -> URL? {
+        asset(named: dmgName, in: release) ?? asset(named: oldDmgName, in: release)
+    }
+
+    /// The signature attached next to a disk image: the image's name plus ".sig".
+    nonisolated static func signatureAsset(for dmg: URL, in release: [String: Any]) -> URL? {
+        asset(named: dmg.lastPathComponent + ".sig", in: release)
+    }
+
+    /// A release asset's download address, by its name in any letter case.
+    private nonisolated static func asset(named name: String, in release: [String: Any]) -> URL? {
         let assets = release["assets"] as? [[String: Any]] ?? []
-        let named = { (name: String) in
-            assets.first { ($0["name"] as? String)?.caseInsensitiveCompare(name) == .orderedSame }
-        }
-        return (named(dmgName) ?? named(oldDmgName))
+        return assets.first { ($0["name"] as? String)?.caseInsensitiveCompare(name) == .orderedSame }
             .flatMap { $0["browser_download_url"] as? String }
             .flatMap(URL.init(string:))
     }
@@ -103,7 +113,9 @@ final class Updater {
     }
 
     var canUpdateHere: Bool {
-        Self.sourceFolder != nil || (available?.dmg != nil && Self.canReplaceInPlace)
+        Self.sourceFolder != nil
+            || (available?.dmg != nil && available?.signature != nil && UpdateSignature.isConfigured
+                && Self.canReplaceInPlace)
     }
 
     private init() {}
@@ -147,8 +159,9 @@ final class Updater {
             let version = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
             if Self.isNewer(version, than: Self.current) {
                 let page = (json["html_url"] as? String).flatMap(URL.init(string:)) ?? Self.releasesPage
+                let dmg = Self.dmgAsset(in: json)
                 let release = Release(version: version, notes: json["body"] as? String ?? "", url: page,
-                                      dmg: Self.dmgAsset(in: json))
+                                      dmg: dmg, signature: dmg.flatMap { Self.signatureAsset(for: $0, in: json) })
                 if release != available { dismissed = false }
                 available = release
             } else {
@@ -186,7 +199,7 @@ final class Updater {
     func update() {
         guard !phase.isBusy else { return }
         if Self.sourceFolder == nil, let dmg = available?.dmg {
-            updateFromDiskImage(dmg)
+            updateFromDiskImage(dmg, signature: available?.signature)
             return
         }
         guard let folder = Self.sourceFolder else { return }
@@ -241,7 +254,7 @@ final class Updater {
     }
 
     /// Download progress, reported by URLSession.
-    private final class DownloadProgress: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    private final class DownloadProgress: NSObject, URLSessionDownloadDelegate, Sendable {
         func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
                         totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
             guard totalBytesExpectedToWrite > 0 else { return }
@@ -256,22 +269,44 @@ final class Updater {
         phase = .updating(0.05 + 0.8 * min(1, fraction))
     }
 
-    /// Downloads the new disk image, copies its app over this one and opens it again. If
-    /// a step fails, this copy keeps running and the card says why.
-    private func updateFromDiskImage(_ dmg: URL) {
+    /// Downloads the new disk image and its signature, checks the one against the other,
+    /// copies the image's app over this one and opens it again. If a step fails (the check
+    /// included), the image is thrown away, this copy keeps running and the card says why.
+    private func updateFromDiskImage(_ dmg: URL, signature: URL?) {
         phase = .updating(0.02)
         EngineLog.write("Güncelleme başladı (dmg): \(available?.version ?? "?")")
         Task {
+            let image = FileManager.default.temporaryDirectory.appendingPathComponent("neva-update.dmg")
             do {
+                guard let signature, UpdateSignature.isConfigured else {
+                    throw UpdateError(errorDescription: Self.unverified)
+                }
+                var sigRequest = URLRequest(url: signature)
+                sigRequest.setValue("neva/\(Self.current)", forHTTPHeaderField: "User-Agent")
+                let (sigData, sigResponse) = try await URLSession.shared.data(for: sigRequest)
+                guard (sigResponse as? HTTPURLResponse)?.statusCode == 200 else {
+                    throw UpdateError(errorDescription: Self.unverified)
+                }
                 var request = URLRequest(url: dmg)
                 request.setValue("neva/\(Self.current)", forHTTPHeaderField: "User-Agent")
                 let (file, response) = try await URLSession.shared.download(for: request, delegate: DownloadProgress())
                 guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+                    try? FileManager.default.removeItem(at: file)
                     throw UpdateError(errorDescription: M.t("Disk görüntüsü indirilemedi.", "The disk image couldn't be downloaded."))
                 }
-                let image = FileManager.default.temporaryDirectory.appendingPathComponent("neva-update.dmg")
                 try? FileManager.default.removeItem(at: image)
                 try FileManager.default.moveItem(at: file, to: image)
+                phase = .updating(0.87)
+                // Read and checked off the main thread: the image is tens of megabytes.
+                let verified = await Task.detached(priority: .userInitiated) {
+                    guard let data = try? Data(contentsOf: image, options: .mappedIfSafe) else { return false }
+                    return UpdateSignature.isValid(data, signature: String(decoding: sigData, as: UTF8.self))
+                }.value
+                guard verified else {
+                    EngineLog.write("Güncelleme imzası tutmadı: \(dmg.lastPathComponent)")
+                    throw UpdateError(errorDescription: Self.unverified)
+                }
+                EngineLog.write("Güncelleme imzası doğrulandı: \(dmg.lastPathComponent)")
                 phase = .updating(0.9)
                 let output = try await Self.install(image: image, over: Bundle.main.bundleURL)
                 try? FileManager.default.removeItem(at: image)
@@ -281,10 +316,17 @@ final class Updater {
                 let installed = output.components(separatedBy: "\n").last { $0.hasPrefix("kuruldu: ") }
                 M.relaunch(at: installed.map { String($0.dropFirst("kuruldu: ".count)) })
             } catch {
+                try? FileManager.default.removeItem(at: image)
                 phase = .failed(error.localizedDescription)
                 EngineLog.write("Güncelleme başarısız (dmg): \(error.localizedDescription)")
             }
         }
+    }
+
+    /// Why an update that couldn't be checked wasn't installed.
+    private static var unverified: String {
+        M.t("İndirilen sürüm doğrulanamadı, kurulmadı. Yeni sürümü GitHub'daki sürüm sayfasından indirebilirsin.",
+            "The downloaded version couldn't be verified, so it wasn't installed. You can download the new version from its page on GitHub.")
     }
 
     /// Mounts the image, copies its app next to `target` and swaps the two (a rename on the

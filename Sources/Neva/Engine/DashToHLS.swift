@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import os
 
 /// Lets long recordings start at once.
 ///
@@ -25,9 +26,13 @@ final class DashToHLS: NSObject, AVAssetResourceLoaderDelegate {
         let seconds: Double
     }
 
-    private let lock = NSLock()
-    private var playlists: [String: Data] = [:]
-    private var order: [String] = []
+    /// The playlists kept, newest last. Written after a song's index is read, read by the
+    /// resource loader on its own queue: behind one lock.
+    private struct Kept {
+        var playlists: [String: Data] = [:]
+        var order: [String] = []
+    }
+    private let kept = OSAllocatedUnfairLock(initialState: Kept())
     private static let keep = 6
     /// Pieces after the first are joined into parts of at most this length: a shorter
     /// playlist (each line repeats the long address), same bytes.
@@ -157,18 +162,16 @@ final class DashToHLS: NSObject, AVAssetResourceLoaderDelegate {
     // MARK: Store
 
     private func store(_ data: Data, for key: String) {
-        lock.lock()
-        defer { lock.unlock() }
-        playlists[key] = data
-        order.removeAll { $0 == key }
-        order.append(key)
-        while order.count > Self.keep { playlists[order.removeFirst()] = nil }
+        kept.withLock { k in
+            k.playlists[key] = data
+            k.order.removeAll { $0 == key }
+            k.order.append(key)
+            while k.order.count > Self.keep { k.playlists[k.order.removeFirst()] = nil }
+        }
     }
 
     private func data(for key: String) -> Data? {
-        lock.lock()
-        defer { lock.unlock() }
-        return playlists[key]
+        kept.withLock { $0.playlists[key] }
     }
 
     // MARK: AVAssetResourceLoaderDelegate

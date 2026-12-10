@@ -605,19 +605,19 @@ struct ItemMenu: View {
                     Button(M.t("Aşağı Taşı", "Move Down")) { edit.move(item, 1) }
                 }
             }
-            Button(M.t("Beğen", "Like")) { app.engine.rate(videoId: v, status: "LIKE") }
+            Button(M.t("Beğen", "Like")) { app.engine.rate(videoId: v, status: .like) }
             if app.engine.isDisliked(v) {
                 Button(M.t("Beğenmemeyi Geri Al", "Undo Dislike")) {
-                    app.engine.rate(videoId: v, status: "INDIFFERENT")
+                    app.engine.rate(videoId: v, status: .indifferent)
                     app.unhide(item)
                 }
             } else {
                 Button(M.t("Beğenmedim (bana önerme)", "Dislike (don't recommend)")) {
-                    app.engine.rate(videoId: v, status: "DISLIKE")
+                    app.engine.rate(videoId: v, status: .dislike)
                     app.hide(item)
                 }
             }
-        } else if !item.isTrack, item.kind != "category" {
+        } else if !item.isTrack, item.kind != .category {
             Divider()
             let kept = app.engine.inLibrary(item)
             if app.engine.canKeepInLibrary(item) {
@@ -636,7 +636,7 @@ struct ItemMenu: View {
             }
         }
         // Put under the artist's name by someone else? (ReleaseCheck)
-        if item.kind == "album" || item.isTrack, ReleaseCheck.shared.artistId(for: item) != nil {
+        if item.kind == .album || item.isTrack, ReleaseCheck.shared.artistId(for: item) != nil {
             let check = ReleaseCheck.shared
             Divider()
             if check.isFake(item) {
@@ -669,7 +669,7 @@ struct ItemMenu: View {
     }
 
     private var shareLink: String {
-        if let v = item.videoId { return "https://music.youtube.com/watch?v=\(v)" }
+        if let v = item.videoId { return Sharing.songLink(v) }
         if let p = item.playlistId { return "https://music.youtube.com/playlist?list=\(p)" }
         if let id = item.browseId {
             return item.isArtist ? "https://music.youtube.com/channel/\(id)" : "https://music.youtube.com/browse/\(id)"

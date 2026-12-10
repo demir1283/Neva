@@ -49,7 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         StorageCleanup.run()
         _ = YTMusic.shared   // start loading YouTube Music right away
         Updater.shared.start()
-        Inbox.shared.start()
+        Inbox.shared.start(hidden: { AppModel.shared.hiddenKeys })
         Greeting.shared.start()
 
         // Space bar = play/pause, unless the user is typing somewhere.

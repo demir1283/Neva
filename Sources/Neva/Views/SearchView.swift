@@ -22,6 +22,9 @@ struct SearchView: View {
     /// When the search is an artist's name: that artist's popular songs, shown first under
     /// "Songs" (YouTube Music ranks by the text, so remixes naming the artist came first).
     @ViewState var artistSongs: [MediaItem] = []
+    /// The top result card's own height (as tall as its contents, not as the row): the songs
+    /// beside it fill that height.
+    @ViewState var topCardHeight: CGFloat = 0
     @ViewState var artistName = ""
 
     struct ExpandedShelf: Identifiable {
@@ -161,7 +164,7 @@ struct SearchView: View {
     private var browseAll: some View {
         if let categories {
             ForEach(categories.sections) { s in
-                if s.layout == "nav" { CategoryGrid(section: s) } else { ShelfView(section: s) }
+                if s.layout == .nav { CategoryGrid(section: s) } else { ShelfView(section: s) }
             }
         } else {
             PageSkeleton(layout: .tiles)
@@ -219,9 +222,9 @@ struct SearchView: View {
         // What the user said not to recommend leaves every part of the page at once.
         let hidden = app.hiddenKeys
         let keep: (MediaItem) -> Bool = { !hidden.contains($0.recommendationKey) }
-        let top = page.sections.first { $0.layout == "top" }
+        let top = page.sections.first { $0.layout == .top }
         let songShelf = expanded.first { $0.kind == .songs }?.section
-            ?? page.sections.first { $0.layout == "list" && $0.hasTracks }
+            ?? page.sections.first { $0.layout == .list && $0.hasTracks }
         let ytTop = top?.top.flatMap { keep($0) ? $0 : nil }
         // The top result is always an official artist or channel: YouTube Music's own pick
         // when it is one, else the first artist among the results.
@@ -229,9 +232,13 @@ struct SearchView: View {
             ?? page.sections.lazy.flatMap(\.items).first(where: { $0.isArtist && keep($0) })
             ?? expanded.first(where: { $0.kind == .artists })?.section.items.first(where: { $0.isArtist && keep($0) })
             ?? ytTop
-        let headSongs = Array((artistSongs.isEmpty ? (songShelf?.items ?? top?.items ?? []) : artistSongs)
+        let headPool = (artistSongs.isEmpty ? (songShelf?.items ?? top?.items ?? []) : artistSongs)
             .filter { $0.isTrack && keep($0) && !Self.same($0, topItem) }
-            .prefix(4))
+        // As many songs as fit beside the top result card (four at least); the rest are under
+        // the Songs filter ("Daha Fazla Göster").
+        let fitting = topItem != nil && topCardHeight > 0 ? max(4, Int(topCardHeight / d.trackRow)) : 4
+        let headSongs = Array(headPool.prefix(fitting))
+        let songsChip = chip(for: .songs)
         // What's already shown above doesn't come again in the rows below.
         let shownAbove = Set(headSongs.map(\.id))
         let shelves = Dictionary(expanded.map { ($0.kind, $0.section.items) }, uniquingKeysWith: { a, _ in a })
@@ -258,6 +265,21 @@ struct SearchView: View {
                         TopResultCard(item: item)
                             .frame(width: d.topResult)
                             .frame(maxHeight: .infinity)
+                            // Measured on a hidden copy at its own height: the card itself
+                            // stretches to the row it sits in.
+                            .background(alignment: .top) {
+                                TopResultCard(item: item)
+                                    .frame(width: d.topResult)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .hidden()
+                                    .background(GeometryReader { g in
+                                        Color.clear
+                                            .onAppear { topCardHeight = g.size.height }
+                                            .onChange(of: g.size.height) { _, h in topCardHeight = h }
+                                    })
+                                    .allowsHitTesting(false)
+                                    .accessibilityHidden(true)
+                            }
                     }
                     if !headSongs.isEmpty {
                         TrackList(items: headSongs, numbered: false, showArtwork: true, showAlbum: false, showHeader: false)
@@ -265,6 +287,12 @@ struct SearchView: View {
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)
+                // The app's own "Daha Fazla Göster" pill, under the songs: opens the Songs
+                // filter, as the "Şarkılar" title does.
+                if !headSongs.isEmpty, let c = songsChip {
+                    MoreButton(expand: true) { chip = c }
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
             }
             .padding(.horizontal, d.pad)
         }
@@ -313,7 +341,7 @@ struct SearchView: View {
             VStack(alignment: .leading, spacing: d.v(8, 10)) {
                 SectionTitle(title: kind.title, action: chip(for: kind).map { c in { chip = c } })
                     .padding(.horizontal, d.pad)
-                CardCarousel(section: Shelf(id: "search-\(kind.rawValue)", title: "", strapline: nil, layout: "cards",
+                CardCarousel(section: Shelf(id: "search-\(kind.rawValue)", title: "", strapline: nil, layout: .cards,
                                             items: items, more: nil, continuation: nil, top: nil))
             }
         }
@@ -378,7 +406,7 @@ struct SearchView: View {
             let r = try await engine.search(q, params: chip?.params)
             guard !Task.isCancelled else { return }
             if chip != nil {
-                let main = r.sections.first { $0.layout != "top" && !$0.items.isEmpty }
+                let main = r.sections.first { $0.layout != .top && !$0.items.isEmpty }
                 var found = main?.items ?? []
                 var token = main?.continuation
                 // "Playlists": YouTube's and YouTube Music's own, then the ones users made
@@ -386,7 +414,7 @@ struct SearchView: View {
                 if Kind.of(chip?.title ?? "") == .playlists,
                    let community = (results?.chips ?? r.chips).first(where: { Kind.of($0.title) == .community }),
                    let page = try? await engine.search(q, params: community.params),
-                   let shelf = page.sections.first(where: { $0.layout != "top" && !$0.items.isEmpty }) {
+                   let shelf = page.sections.first(where: { $0.layout != .top && !$0.items.isEmpty }) {
                     guard !Task.isCancelled else { return }
                     found = Self.officialFirst(found + shelf.items)
                     token = shelf.continuation
@@ -415,7 +443,7 @@ struct SearchView: View {
                 for (kind, c) in wanted {
                     group.addTask {
                         guard let page = try? await engine.search(q, params: c.params),
-                              let shelf = page.sections.first(where: { $0.layout != "top" && !$0.items.isEmpty })
+                              let shelf = page.sections.first(where: { $0.layout != .top && !$0.items.isEmpty })
                         else { return nil }
                         return ExpandedShelf(kind: kind, title: c.title, section: shelf)
                     }
@@ -472,7 +500,7 @@ struct SearchView: View {
 
     private func loadCategories() async {
         guard categories == nil else { return }
-        categories = try? await app.page(for: BrowseTarget(browseId: "FEmusic_moods_and_genres", params: nil, kind: "browse", title: nil))
+        categories = try? await app.page(for: BrowseTarget(browseId: "FEmusic_moods_and_genres", params: nil, kind: .browse, title: nil))
     }
 }
 
@@ -581,7 +609,7 @@ struct TopResultCard: View {
 
     /// The tag: an album's own word for itself ("Single", "EP") where its subtitle has one.
     private var kindLabel: String {
-        if item.kind == "album", let first = parts.first,
+        if item.kind == .album, let first = parts.first,
            ["single", "ep", "albüm", "album"].contains(first.lowercased()) { return first }
         return item.typeLabel
     }
@@ -610,7 +638,7 @@ struct TopResultCard: View {
             out.removeAll { $0 == length }
             // A song's album is long and says little here; its length says more.
             out = Array(out.prefix(1)) + [length]
-        } else if item.kind == "album", let year = item.releaseYear {
+        } else if item.kind == .album, let year = item.releaseYear {
             out.removeAll { $0 == year }
             out = Array(out.prefix(1)) + [year]
         }

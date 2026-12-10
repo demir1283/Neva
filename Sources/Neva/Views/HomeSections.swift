@@ -126,8 +126,8 @@ struct PicksRow: View {
     @Environment(\.density) private var d
 
     var body: some View {
-        let picks = section.items.filter { $0.kind != "artistradio" }
-        let stations = section.items.filter { $0.kind == "artistradio" }
+        let picks = section.items.filter { $0.kind != .artistRadio }
+        let stations = section.items.filter { $0.kind == .artistRadio }
         HStack(alignment: .top, spacing: d.v(22, 32)) {
             if !picks.isEmpty {
                 VStack(alignment: .leading, spacing: d.v(8, 10)) {
@@ -542,7 +542,7 @@ struct SimilarRow: View {
                 SectionTitle(title: section.title, subtitle: section.strapline)
             }
             .padding(.horizontal, d.pad)
-            CardCarousel(section: Shelf(id: section.id + "-row", title: "", strapline: nil, layout: "cards",
+            CardCarousel(section: Shelf(id: section.id + "-row", title: "", strapline: nil, layout: .cards,
                                         items: section.items, more: nil, continuation: nil, top: nil))
         }
     }
@@ -592,7 +592,7 @@ private struct SpotlightCard: View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .top, spacing: 16) {
                     Artwork(url: item.thumbnail, cornerRadius: 6,
-                            placeholder: item.kind == "artistradio" ? "person.fill" : "music.note")
+                            placeholder: item.kind == .artistRadio ? "person.fill" : "music.note")
                         .frame(width: cover, height: cover)
                         .cardShadow(cornerRadius: 6, opacity: 0.4, radius: 10, y: 4)
                     VStack(alignment: .leading, spacing: 6) {

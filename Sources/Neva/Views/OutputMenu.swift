@@ -61,23 +61,33 @@ private struct OutputList: View {
     }
 }
 
-/// One choice in a player-bar panel (sound output, sleep timer): symbol, title, optional
-/// detail, a check when selected.
+/// One choice in a player-bar panel (sound output, sleep timer, sharing): symbol, title,
+/// optional detail, a check when selected. `glyph`: a character shown instead of the
+/// symbol, `mark`: a drawn one (sites' marks that SF Symbols doesn't have: X, WhatsApp).
 struct OutputRow: View {
     let symbol: String
     let title: String
     let detail: String?
     let selected: Bool
     let action: () -> Void
+    var glyph: String? = nil
+    var mark: AnyView? = nil
     @ViewState var hover = false
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 10) {
-                Image(systemName: symbol)
-                    .font(.system(size: 13))
-                    .frame(width: 18)
-                    .foregroundStyle(selected ? Color.brand : .secondary)
+                Group {
+                    if let mark {
+                        mark
+                    } else if let glyph {
+                        Text(glyph).font(.system(size: 14, weight: .semibold))
+                    } else {
+                        Image(systemName: symbol).font(.system(size: 13))
+                    }
+                }
+                .frame(width: 18)
+                .foregroundStyle(selected ? Color.brand : .secondary)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title).font(.system(size: 13)).lineLimit(1)
                     if let detail, !detail.isEmpty {

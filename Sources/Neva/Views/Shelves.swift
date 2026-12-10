@@ -20,21 +20,27 @@ struct ShelfView: View {
 
     var body: some View {
         let section = visible
+        // A row whose every item was hidden ("Bana önerme", "Bu Sanatçıya Ait Değil") goes
+        // with them, title and all, instead of staying as an empty row.
+        let emptied = !self.section.items.isEmpty && section.items.isEmpty
         Group {
-            switch section.layout {
-            case "shortcuts":
-                ShortcutGrid(section: section)
-            case "picks":
-                PicksRow(section: section)
-            case "similar":
-                SimilarRow(section: section)
-            case "spotlight":
-                SpotlightGrid(section: section)
-            case "nav":
-                CategoryGrid(section: section)
-            case "top":
+            if emptied {
                 EmptyView()
-            case "list":
+            } else {
+            switch section.layout {
+            case .shortcuts:
+                ShortcutGrid(section: section)
+            case .picks:
+                PicksRow(section: section)
+            case .similar:
+                SimilarRow(section: section)
+            case .spotlight:
+                SpotlightGrid(section: section)
+            case .nav:
+                CategoryGrid(section: section)
+            case .top:
+                EmptyView()
+            case .list:
                 if !section.hasTracks {
                     CardCarousel(section: section)
                 } else if section.items.count > 8 {
@@ -48,6 +54,7 @@ struct ShelfView: View {
                 } else {
                     CardCarousel(section: section)
                 }
+            }
             }
         }
         .fadeIn()
@@ -77,7 +84,7 @@ struct ShelfGrid: View {
     nonisolated static func rows(for sections: [Shelf]) -> [String: Int] {
         let big = sections.filter { s in
             s.items.count >= 6
-                && !["shortcuts", "picks", "similar", "spotlight", "nav", "top", "list"].contains(s.layout)
+                && ![.shortcuts, .picks, .similar, .spotlight, .nav, .top, .list].contains(s.layout)
         }
         guard sections.count <= 4, !big.isEmpty, big.count <= 2 else { return [:] }
         let rows = big.count == 1 ? 3 : 2
@@ -232,7 +239,7 @@ struct ItemCard: View {
     }
 
     private var canPlay: Bool {
-        item.play != nil || item.videoId != nil || item.playlistId != nil || item.kind == "album"
+        item.play != nil || item.videoId != nil || item.playlistId != nil || item.kind == .album
     }
 
     var body: some View {
@@ -243,7 +250,7 @@ struct ItemCard: View {
                     .frame(width: width, height: imageHeight ?? (item.wide ? width * 9 / 16 : width))
                     .cardShadow(cornerRadius: 8, opacity: hover ? 0.25 : 0.12,
                                 radius: hover ? 10 : 4, y: 3)
-                if item.kind == "mix" {
+                if item.kind == .mix {
                     MixBand(title: item.title, width: width)
                 }
                 // Put under this artist's name by someone else (ReleaseCheck).
@@ -568,7 +575,7 @@ private struct TrackListRows: View {
             }
         }
         count("Sanatçı", artist) { $0.artists.isEmpty && PlayCount.without($0.subtitle).isEmpty }
-        count("Albüm", third == .album) { $0.album == nil && $0.kind != "video" }
+        count("Albüm", third == .album) { $0.album == nil && $0.kind != .video }
         count("Yayın Tarihi", third == .date) { PlayCount.split($0.subtitle) == nil }
         count("Dinlenme", plays) { $0.plays == nil }
         count("Süre", time != .hidden) { $0.duration == nil && $0.releaseYear == nil }
@@ -835,7 +842,7 @@ struct TrackRow: View {
                 Group {
                     if let album = item.album {
                         HoverLink(album.name) { app.openAlbum(album.id) }
-                    } else if item.isTrack && item.kind == "video" {
+                    } else if item.isTrack && item.kind == .video {
                         // A video of no album (a live recording, a DJ set): said so, softly.
                         Text(M.t("Video", "Video"))
                             .font(.system(size: 13))
@@ -1057,89 +1064,6 @@ struct CategoryTile: View {
     }
 }
 
-/// A mood or genre's picture and its main colour.
-struct CategoryCover: Equatable {
-    let url: String
-    let tint: Color?
-    /// The next two lists' covers, for the fan on hover.
-    var more: [String] = []
-}
-
-/// The covers of the moods and genres: looked up once (a few at a time, as tiles come into
-/// view), with their main colour, kept in memory and for three days on this Mac, per
-/// language. The picture is downloaded before the tile is told, so it appears whole.
-@MainActor
-final class CategoryCovers {
-    static let shared = CategoryCovers()
-    private static let key = "categoryCovers3"
-    private static let life: TimeInterval = 3 * 24 * 3600
-
-    private var memory: [String: CategoryCover?] = [:]
-    private var running: [String: Task<CategoryCover?, Never>] = [:]
-    private var busy = 0
-
-    private init() {
-        let now = Date().timeIntervalSince1970
-        let kept = UserDefaults.standard.dictionary(forKey: Self.key) as? [String: [String: Any]] ?? [:]
-        for (k, v) in kept {
-            guard let url = v["url"] as? String, let at = v["at"] as? Double, now - at < Self.life else { continue }
-            memory[k] = CategoryCover(url: url, tint: (v["tint"] as? String).flatMap { Color(hexString: $0) },
-                                      more: v["more"] as? [String] ?? [])
-        }
-    }
-
-    func cover(for item: MediaItem) async -> CategoryCover? {
-        guard let id = item.browseId else { return nil }
-        let key = "\(M.turkish ? "tr" : "en")|\(id)|\(item.params ?? "")"
-        if let known = memory[key] {
-            if let known = known {
-                for url in [known.url] + known.more { _ = await ImageLoader.shared.load(url, maxPixel: 320) }
-            }
-            return known
-        }
-        if let task = running[key] { return await task.value }
-        let task = Task<CategoryCover?, Never> { [weak self] in
-            guard let self else { return nil }
-            // Four at a time, so a page of tiles doesn't fire forty requests at once.
-            while self.busy >= 4 { try? await Task.sleep(nanoseconds: 60_000_000) }
-            self.busy += 1
-            defer { self.busy -= 1 }
-            let urls = (try? await YTMusic.shared.call("categoryCovers", ["browseId": id, "params": item.params ?? ""],
-                                                        as: [String].self)) ?? []
-            guard let url = urls.first else {
-                self.memory[key] = .some(nil)
-                return nil
-            }
-            async let picture = ImageLoader.shared.load(url, maxPixel: 320)
-            let tint = await ColorExtractor.color(for: url)
-            _ = await picture
-            for extra in urls.dropFirst() { _ = await ImageLoader.shared.load(extra, maxPixel: 320) }
-            let cover = CategoryCover(url: url, tint: tint, more: Array(urls.dropFirst()))
-            self.store(cover, for: key)
-            return cover
-        }
-        running[key] = task
-        let cover = await task.value
-        running[key] = nil
-        return cover
-    }
-
-    private func store(_ cover: CategoryCover, for key: String) {
-        memory[key] = cover
-        var kept = UserDefaults.standard.dictionary(forKey: Self.key) as? [String: [String: Any]] ?? [:]
-        var entry: [String: Any] = ["url": cover.url, "at": Date().timeIntervalSince1970, "more": cover.more]
-        if let hex = cover.tint.flatMap(Self.hex) { entry["tint"] = hex }
-        kept[key] = entry
-        UserDefaults.standard.set(kept, forKey: Self.key)
-    }
-
-    private static func hex(_ color: Color) -> String? {
-        guard let c = NSColor(color).usingColorSpace(.sRGB) else { return nil }
-        let v = [c.redComponent, c.greenComponent, c.blueComponent].map { Int(($0 * 255).rounded()) }
-        return String(format: "#%02X%02X%02X", v[0], v[1], v[2])
-    }
-}
-
 /// Wrapping grid of cards (library, filtered search, "see all" pages).
 /// A CardGrid shown a few rows at a time: "Daha Fazla Göster" adds two rows, bringing in
 /// more cards when the ones at hand run out — the row's "see all" page first, then its
@@ -1222,7 +1146,7 @@ struct PagedCardGrid: View {
     private func fetch() async {
         if let link = moreLink, let id = link.browseId, !linkRead {
             linkRead = true
-            let target = BrowseTarget(browseId: id, params: link.params, kind: "browse", title: title)
+            let target = BrowseTarget(browseId: id, params: link.params, kind: .browse, title: title)
             if let page = try? await app.page(for: target) {
                 extra += page.sections.flatMap(\.items)
                 token = page.sections.compactMap(\.continuation).first

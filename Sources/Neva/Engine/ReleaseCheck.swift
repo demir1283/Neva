@@ -61,8 +61,17 @@ final class ReleaseCheck {
     /// The items not from a marked distributor. Only releases (singles, EPs, albums) of
     /// artists with a mark are looked at; everything else stays as it is.
     func keepOwn(_ items: [MediaItem]) async -> [MediaItem] {
-        let looked = items.filter { $0.kind == "album" && (artistId(for: $0).map(hasMarks) ?? false) }
+        let looked = items.filter { $0.kind == .album && (artistId(for: $0).map(hasMarks) ?? false) }
+        let started = Date()
+        if !looked.isEmpty {
+            EngineLog.write("Sahte çıkış denetimi: \(min(looked.count, 20)) çıkış bakılıyor")
+        }
         await judge(Array(looked.prefix(20)), artistId: nil)
+        // Diagnostics: the bell (and the home page) wait for this.
+        let took = Date().timeIntervalSince(started)
+        if took > 3 {
+            EngineLog.write("Sahte çıkış denetimi: \(min(looked.count, 20)) çıkış, \(String(format: "%.1f", took)) sn sürdü")
+        }
         let out = items.filter { !fakes.contains($0.recommendationKey) }
         if out.count < items.count {
             EngineLog.write("Sahte işaretli dağıtıcılardan çıkışlar bildirimlerden çıkarıldı: \(items.count - out.count)")
@@ -73,13 +82,21 @@ final class ReleaseCheck {
     /// An artist page's releases (twenty at most), when the artist has a mark, for the tags.
     func check(artistPage items: [MediaItem], artistId: String) async {
         guard hasMarks(artistId) else { return }
-        await judge(Array(items.filter { $0.kind == "album" }.prefix(20)), artistId: artistId)
+        await judge(Array(items.filter { $0.kind == .album }.prefix(20)), artistId: artistId)
     }
+
+    /// Four releases looked up at a time (each is an album page and a distributor lookup),
+    /// so a check of twenty doesn't take every place at YouTube at once.
+    @ObservationIgnored private let gate = AsyncSemaphore(4)
 
     private func judge(_ items: [MediaItem], artistId: String?) async {
         await withTaskGroup(of: Void.self) { group in
             for item in items {
-                group.addTask { @MainActor in await self.judge(item, artistId: artistId) }
+                group.addTask { @MainActor in
+                    await self.gate.wait()
+                    defer { self.gate.signal() }
+                    await self.judge(item, artistId: artistId)
+                }
             }
         }
     }
@@ -127,8 +144,8 @@ final class ReleaseCheck {
     private func source(of item: MediaItem) async -> (artist: String, distributor: String)? {
         guard let artist = artistId(for: item) else { return nil }
         var videoId = item.videoId
-        if videoId == nil, item.kind == "album", let id = item.browseId {
-            let page = try? await AppModel.shared.page(for: BrowseTarget(browseId: id, params: nil, kind: "album", title: item.title))
+        if videoId == nil, item.kind == .album, let id = item.browseId {
+            let page = try? await YTMusic.shared.page(for: BrowseTarget(browseId: id, params: nil, kind: .album, title: item.title))
             videoId = page?.sections.flatMap(\.items).first(where: \.isTrack)?.videoId
         }
         guard let v = videoId, let distributor = await distributors([v])[v] else { return nil }

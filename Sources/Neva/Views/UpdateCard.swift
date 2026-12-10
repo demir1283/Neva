@@ -52,7 +52,8 @@ struct UpdateAction: View {
             if updater.canUpdateHere {
                 pill(M.t("Güncelle", "Update")) { updater.update() }
             } else {
-                // Built from a folder that is gone: the release page instead.
+                // Built from a folder that is gone, or a release without a valid signature
+                // (Updater.canUpdateHere): the release page instead.
                 pill(M.t("GitHub'da Aç", "Open on GitHub")) { NSWorkspace.shared.open(release.url) }
             }
         case .updating(let progress):

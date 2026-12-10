@@ -112,21 +112,25 @@ struct HomeView: View {
     }
 
     /// Builds the page and keeps it. A page already on screen changes only where its rows
-    /// changed, with a short fade.
+    /// changed, with a short fade. The first time (nothing on screen yet) the page shows as
+    /// soon as its first rows are in, and fills in as the rest come (PersonalHome.build).
     private func fetch(_ key: String) async -> Bool {
         let first = page == nil || pageKey != key
+        let session = app.engine.sessionID
         do {
-            let built = try await build()
-            // A newer load (account changed, chip picked) has taken over.
-            guard !Task.isCancelled else { return false }
-            PageCache.shared.store(built, for: key, lifetime: PageCache.Lifetime.home)
-            if chip == nil { chips = built.chips }
-            if first {
-                page = built
-            } else if let old = page, !old.sameContent(as: built) {
-                withAnimation(.easeInOut(duration: 0.35)) { page = built }
+            let built = try await build { partial in
+                // Only onto an empty page, and only for this load: a newer one (account
+                // changed, chip picked) has taken over otherwise.
+                guard first, !Task.isCancelled, app.engine.sessionID == session else { return }
+                show(partial, key)
+                // Shown at once if the page is left and opened again meanwhile; not current,
+                // so it is built again then.
+                PageCache.shared.store(partial, for: key, lifetime: 0)
             }
-            pageKey = key
+            // A newer load (account changed, chip picked) has taken over.
+            guard !Task.isCancelled, app.engine.sessionID == session else { return false }
+            PageCache.shared.store(built, for: key, lifetime: PageCache.Lifetime.home)
+            show(built, key)
             return true
         } catch is CancellationError {
             return false
@@ -136,12 +140,25 @@ struct HomeView: View {
         }
     }
 
-    private func build() async throws -> BrowsePage {
+    /// Puts `built` on screen. Over a page of the same key (an earlier build, or this
+    /// build's first rows) only if its rows differ, and those fade over.
+    private func show(_ built: BrowsePage, _ key: String) {
+        if chip == nil { chips = built.chips }
+        if pageKey != key || page == nil {
+            page = built
+        } else if let old = page, !old.sameContent(as: built) {
+            withAnimation(.easeInOut(duration: 0.35)) { page = built }
+        }
+        pageKey = key
+    }
+
+    private func build(onPartial: @escaping @MainActor (BrowsePage) -> Void) async throws -> BrowsePage {
         guard let c = chip else {
             // Signed in: the app's own home (YouTube's music feed + listening history +
-            // YouTube Music's official playlists). Signed out: YouTube Music's home.
+            // YouTube Music's official playlists), shown in steps. Signed out: YouTube
+            // Music's home.
             if app.engine.loggedIn {
-                return try await PersonalHome.build(app.engine, hidden: app.hiddenKeys)
+                return try await PersonalHome.build(app.engine, hidden: app.hiddenKeys, onPartial: onPartial)
             }
             return try await app.engine.home(params: nil)
         }
@@ -168,7 +185,7 @@ struct HomeView: View {
         let hidden = app.hiddenKeys
         return sections.compactMap { s -> Row? in
             let key = s.contentKey
-            guard !hidden.isEmpty, s.layout != "nav" else { return Row(shelf: s, key: key) }
+            guard !hidden.isEmpty, s.layout != .nav else { return Row(shelf: s, key: key) }
             var s = s
             s.items.removeAll { hidden.contains($0.recommendationKey) }
             return s.items.isEmpty ? nil : Row(shelf: s, key: key)
@@ -179,10 +196,10 @@ struct HomeView: View {
         let tr = Locale(identifier: "tr_TR")
         let name = chip.title.lowercased(with: tr)
         if name.contains("podcast") {
-            return BrowseTarget(browseId: "FEmusic_podcasts", params: nil, kind: "browse", title: chip.title)
+            return BrowseTarget(browseId: "FEmusic_podcasts", params: nil, kind: .browse, title: chip.title)
         }
         guard let moods = try? await app.page(for: BrowseTarget(browseId: "FEmusic_moods_and_genres", params: nil,
-                                                                kind: "browse", title: nil)) else { return nil }
+                                                                kind: .browse, title: nil)) else { return nil }
         let categories = moods.sections.flatMap(\.items).filter { $0.browseId != nil }
         func key(_ s: String) -> String { String(s.lowercased(with: tr).filter { $0.isLetter }.prefix(5)) }
         let k = key(chip.title)
@@ -191,7 +208,7 @@ struct HomeView: View {
             ?? categories.first { key($0.title) == k }
             ?? categories.first { $0.title.lowercased(with: tr).hasPrefix(String(name.prefix(4))) }
         guard let m = match, let id = m.browseId else { return nil }
-        return BrowseTarget(browseId: id, params: m.params, kind: "category", title: chip.title)
+        return BrowseTarget(browseId: id, params: m.params, kind: .category, title: chip.title)
     }
 }
 

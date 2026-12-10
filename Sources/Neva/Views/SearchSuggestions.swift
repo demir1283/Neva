@@ -117,7 +117,7 @@ final class SearchSuggestionModel {
     /// albums and playlists.
     func canPlay(_ i: Int) -> Bool {
         guard rows.indices.contains(i), case .item(let item) = rows[i] else { return false }
-        return item.isTrack || item.isArtist || item.kind == "album" || item.kind == "playlist"
+        return item.isTrack || item.isArtist || item.kind == .album || item.kind == .playlist
     }
 
     /// The row's play button: a song plays, an artist's popular songs play, an album or

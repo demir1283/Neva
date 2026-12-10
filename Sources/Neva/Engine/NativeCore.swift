@@ -1,5 +1,6 @@
 import Foundation
-import JavaScriptCore
+// JSValue and JSContext predate Sendable; they are only ever used on `queue` here.
+@preconcurrency import JavaScriptCore
 import CryptoKit
 import WebKit
 
@@ -12,10 +13,16 @@ import WebKit
 /// The script runs on its own serial queue, never on the main thread: reading YouTube's
 /// answers (up to 3 MB of JSON each, a dozen at once at launch) would otherwise hold up
 /// drawing and scrolling. Everything that touches the context goes through `queue`.
-final class NativeCore: @unchecked Sendable {
+final class NativeCore: BridgeTransport, @unchecked Sendable {
     private let ctx: JSContext
     private let session: URLSession
     private let queue = DispatchQueue(label: "ytmusic.script", qos: .userInitiated)
+    /// The priority of what the script is running right now (RequestGate). Only read and
+    /// written on `queue`. The script runs only when a command starts or one of its requests
+    /// answers, and each time all of what follows belongs to that command; so it is set
+    /// there, and every request made meanwhile waits in that command's line. Nothing of it
+    /// goes to YouTube.
+    private var priority: RequestGate.Priority = .high
 
     init?() {
         guard let c = JSContext() else { return nil }
@@ -41,7 +48,7 @@ final class NativeCore: @unchecked Sendable {
         let queue = self.queue
         let userAgent = YTAuth.userAgent
         let http: @convention(block) (String, String, String, String, String, JSValue, JSValue) -> Void = {
-            url, method, headersJSON, body, auth, resolve, reject in
+            [weak self] url, method, headersJSON, body, auth, resolve, reject in
             guard let u = URL(string: url) else {
                 reject.call(withArguments: [M.t("Geçersiz adres", "Invalid address")])
                 return
@@ -58,11 +65,18 @@ final class NativeCore: @unchecked Sendable {
                 req.setValue(a, forHTTPHeaderField: "Authorization")
             }
             if !body.isEmpty { req.httpBody = Data(body.utf8) }
-            let task = session.dataTask(with: req) { data, response, error in
-                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            // Through the gate: a few at a time per host, busy answers to reads retried
+            // (RequestGate). The waiting happens there, not on this queue.
+            let request = req
+            let core = self
+            let priority = core?.priority ?? .high
+            Task.detached {
+                let (data, status, error) = await RequestGate.shared.send(request, with: session, priority: priority)
                 let text = String(decoding: data ?? Data(), as: UTF8.self)
                 let message = error?.localizedDescription
                 queue.async {
+                    // What runs now continues the command that made this request.
+                    core?.priority = priority
                     if let message {
                         reject.call(withArguments: [message])
                     } else {
@@ -70,7 +84,6 @@ final class NativeCore: @unchecked Sendable {
                     }
                 }
             }
-            task.resume()
         }
         ctx.setObject(unsafeBitCast(http, to: AnyObject.self), forKeyedSubscript: "__nativeHttp" as NSString)
         ctx.evaluateScript(BridgeScript.nativePrelude)
@@ -86,10 +99,12 @@ final class NativeCore: @unchecked Sendable {
         }
     }
 
-    /// Calls one of the script's commands and returns its JSON result.
-    func call(_ name: String, argsJSON: String) async throws -> String {
+    /// Calls one of the script's commands and returns its JSON result. Its requests wait in
+    /// `priority`'s line (RequestGate).
+    func call(_ name: String, argsJSON: String, priority: RequestGate.Priority) async throws -> String {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<String, Error>) in
-            queue.async { [ctx] in
+            queue.async { [self, ctx] in
+                self.priority = priority
                 guard let api = ctx.objectForKeyedSubscript("__ytmusic"), !api.isUndefined,
                       let promise = api.invokeMethod("call", withArguments: [name, argsJSON]),
                       !promise.isUndefined, !promise.isNull else {

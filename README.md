@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version 3.5.0" src="https://img.shields.io/badge/version-3.5.0-ff2d55">
+  <img alt="Version 3.6.0" src="https://img.shields.io/badge/version-3.6.0-ff2d55">
   <img alt="macOS 14+" src="https://img.shields.io/badge/macOS-14%2B-000000?logo=apple">
   <img alt="Swift 5.9" src="https://img.shields.io/badge/Swift-5.9-F05138?logo=swift&logoColor=white">
   <img alt="MIT License" src="https://img.shields.io/badge/license-MIT-3c8dbc">
@@ -99,6 +99,7 @@ No browser and no web player inside: the stream YouTube serves is played as it i
 
 ## What's new
 
+- **3.6 — Signed updates and a faster start:** an update is installed only when its disk image carries the project's signature; the home page shows as soon as YouTube Music's own home has come, Picked for you included, and fills in as the rest arrives; share a song from the player bar (copy its link, X, WhatsApp, Telegram, Messages, Mail); crossfade has its own panel; fewer "too many requests" from YouTube; Neva with a capital N, and one Neva at a time.
 - **3.5 — Neva:** the app has a new name, and the same settings, sign-in and history; Picked for you is a showcase in its artist's own colours, beside larger stations on the artists' photos; the player bar's line flows; set lists come from 1001Tracklists too when YouTube has none; the top result glows in its cover's colours.
 - **3.4.1 — Your own queue and set lists:** right-click anything to play it next, add it to the queue or clear the queue; long DJ sets show their set list in the side panel, from YouTube's chapters, the description or the comments, with the song playing now lit up and a click to jump to any song.
 - **3.4 — New artist pages and Moods & Genres with covers:** artist pages whose banner melts softly into the page, with the artist's round photo beside their name; a Plays column on albums and playlists; every mood and genre is a card in its own colour with the covers of its top lists for your region, glowing into the card and fanning out on hover; albums, playlists and podcasts saved to your Library from their own page; any YouTube Music or YouTube link opened from the search field.
@@ -165,7 +166,7 @@ A copy built this way updates itself from the same folder: **Update** runs `git 
 ```
 Google sign-in ─▶ session cookies ─▶ URLSession
                                        │
-YouTube Music + YouTube data ◀── bridge.js in JavaScriptCore
+YouTube Music + YouTube data ◀── Tools/bridge in JavaScriptCore
                                        │
 Listening history ─▶ ListeningProfile ─▶ home page · radio cleanup · new releases
                                        │
@@ -176,7 +177,7 @@ Stream address ──▶ yt-dlp-ejs (solves YouTube's stream challenge)
                  AVPlayer ──▶ chosen output or AirPlay
 ```
 
-If you edit `Tools/bridge.js`, `./build.sh` (or `Tools/gen-bridge.sh`) writes its Swift copy. Tests: `swift test` (needs Xcode) and `node --test "Tools/tests/*.test.mjs"`; GitHub Actions runs both on every push.
+If you edit the data script (its parts in `Tools/bridge/`), `./build.sh` (or `Tools/gen-bridge.sh`) joins them into its Swift copy. Tests: `swift test` (needs Xcode) and `node --test "Tools/tests/*.test.mjs"`; GitHub Actions runs both on every push.
 </details>
 
 <details>

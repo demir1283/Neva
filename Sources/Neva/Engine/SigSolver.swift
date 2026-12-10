@@ -204,6 +204,13 @@ enum EngineLog {
         }
     }
 
+    /// "1234 ms" since `start`, for the start-up timings.
+    static func ms(since start: ContinuousClock.Instant) -> String {
+        let d = ContinuousClock.now - start
+        let ms = d.components.seconds * 1000 + d.components.attoseconds / 1_000_000_000_000_000
+        return "\(ms) ms"
+    }
+
     static func write(_ message: String) {
         NSLog("neva: %@", message)
         guard enabled else { return }

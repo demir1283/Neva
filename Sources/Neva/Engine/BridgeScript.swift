@@ -1,8 +1,13 @@
-// Generated from Tools/bridge.js — YouTube Music's data API, run by the app in its own
+// Generated from Tools/bridge/*.js — YouTube Music's data API, run by the app in its own
 // JavaScriptCore context (NativeCore). No web page is involved.
 
 enum BridgeScript {
     static let source: String = #"""
+// The data script the app runs in its own JavaScriptCore context (NativeCore). It is one
+// function, kept in parts that Tools/gen-bridge.sh joins in file-name order into
+// Sources/Neva/Engine/BridgeScript.swift (the tests join them the same way), so a part
+// isn't a script on its own: this one opens the function, 50-commands.js closes it.
+// This part: HTTP through the app, ids, text and thumbnail helpers.
 (() => {
   'use strict';
   if (window.__ytmusic) return;
@@ -74,6 +79,9 @@ enum BridgeScript {
     if (last.width && last.height && last.width === last.height && last.width < size) url = upgradeThumb(url, size);
     return url;
   }
+
+  // ── Part 10: YouTube Music's renderers read into the app's shapes: items, rows,
+  // page headers, library and subscription state. ──
 
   const PT = {
     MUSIC_PAGE_TYPE_ALBUM: 'album',
@@ -501,6 +509,8 @@ enum BridgeScript {
     };
   }
 
+  // ── Part 20: YouTube Music's API (InnerTube): requests, continuations, play queues. ──
+
   const plId = (id) => String(id || '').replace(/^VL/, '');
 
   async function editPlaylist(playlistId, actions) {
@@ -610,6 +620,9 @@ enum BridgeScript {
   }
 
   // ───────────────────────────── YouTube (www) ─────────────────────────────
+  // ── Part 30: the same account on www.youtube.com (feeds, notifications), listening
+  // reports, and what list pages leave out (lengths, play counts, albums). ──
+
   // The same account on regular YouTube: its home feed and "up next" are where DJ sets,
   // live recordings and mixes get recommended. Same cookies, YouTube's WEB client.
   const WEB_ORIGIN = 'https://www.youtube.com';
@@ -1051,6 +1064,9 @@ enum BridgeScript {
     return out;
   }
 
+  // ── Part 40: DJ set lists, from timestamps, numbered lists, comments and
+  // 1001Tracklists. ──
+
   // ── Set lists ──
   // A long set's songs and where each starts, written as timestamps ("[12:34] Artist - Song",
   // "1:02:33 Song", "Song (45:10)"): at least three, each later than the one before.
@@ -1332,6 +1348,8 @@ enum BridgeScript {
     return out;
   }
 
+  // ── Part 50: the commands the app calls by name (E), and the script's entry point. ──
+
   // A page whose cards sit outside any shelf (some "see all" pages): them as one row. A
   // channel's videos page that YouTube Music sends empty: the channel's videos tab on
   // YouTube instead. `shape`: what the page held when nothing was found (for the log).
@@ -1377,7 +1395,8 @@ enum BridgeScript {
       }
       const items = ytItems(r);
       let next = ytNextToken(r);
-      for (let i = 0; i < 4 && next && items.length < 120; i++) {
+      // Two more pages: the home page takes only a few rows' worth from it.
+      for (let i = 0; i < 2 && next && items.length < 120; i++) {
         try {
           const c = await webApi('browse', { continuation: next });
           items.push(...ytItems(c));
@@ -1411,8 +1430,9 @@ enum BridgeScript {
       const r = await webApi('browse', { browseId: 'FEsubscriptions' });
       const items = ytItems(r);
       let next = ytNextToken(r);
-      // More pages until the uploads are over a month old.
-      for (let i = 0; i < 3 && next; i++) {
+      // More pages until the uploads are over a month old (two at most: the first ones
+      // hold the last weeks for most accounts, and the home page waits for this).
+      for (let i = 0; i < 2 && next; i++) {
         const last = items[items.length - 1];
         if (last && last.ageDays != null && last.ageDays > 31) break;
         try {
@@ -1528,7 +1548,10 @@ enum BridgeScript {
       const id = browseId || 'FEmusic_home';
       const r = await api('browse', params ? { browseId: id, params } : { browseId: id });
       const page = { header: null, chips: chipsOf(r), sections: extractSections(r), continuation: sectionListToken(r) };
-      for (let i = 0; i < 3 && page.continuation; i++) {
+      // The account's home: one more page (the app's home page shows as soon as it is
+      // here; the rows further down come from elsewhere). Chips and categories: three.
+      const pages = params || browseId ? 3 : 1;
+      for (let i = 0; i < pages && page.continuation; i++) {
         try {
           const c = await api('browse', {}, ctokenQuery(page.continuation));
           page.sections.push(...extractSections(c));

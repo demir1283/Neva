@@ -65,7 +65,8 @@ enum StreamResolver {
     // MARK: Signed-in stream (what YouTube Music's web player gets; Premium = 256 kbps)
 
     @MainActor
-    static func resolveSigned(videoId: String, core: NativeCore, playerJS: URL?, sts: Int?) async throws -> ResolvedStream {
+    /// `bridge`: the data script (NativeCore), or a stand-in in tests.
+    static func resolveSigned(videoId: String, bridge: any BridgeTransport, playerJS: URL?, sts: Int?) async throws -> ResolvedStream {
         var sts = sts
         if let playerJS {
             let s = try await SigSolver.shared.prepare(playerURL: playerJS)
@@ -73,9 +74,7 @@ enum StreamResolver {
         }
         var args: [String: Any] = ["videoId": videoId]
         if let sts { args["sts"] = sts }
-        let argData = try JSONSerialization.data(withJSONObject: args)
-        let json = try await core.call("playerData", argsJSON: String(decoding: argData, as: UTF8.self))
-        let data = try JSONDecoder().decode(PlayerData.self, from: Data(json.utf8))
+        let data = try await bridge.decoded("playerData", argsJSON: try bridgeArguments(args), as: PlayerData.self)
         if data.status != "OK" {
             throw StreamError.unplayable(data.reason.isEmpty ? data.status : data.reason)
         }

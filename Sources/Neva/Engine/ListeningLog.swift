@@ -6,7 +6,9 @@ import Foundation
 /// It is the one thing besides the stream solver the app keeps on disk, on purpose: it
 /// stays on this Mac (Application Support), never leaves it, is capped in size, and can be
 /// switched off or erased in Ayarlar.
-final class ListeningLog: @unchecked Sendable {
+/// Sendable as it is: its only state is the file's address and the serial queue every read
+/// and write of the file goes through.
+final class ListeningLog: Sendable {
     static let shared = ListeningLog()
 
     /// UserDefaults switch (Ayarlar → Geçmiş); on unless turned off.

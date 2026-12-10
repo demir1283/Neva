@@ -1,11 +1,14 @@
-// Tests for Tools/bridge.js, the script that reads YouTube Music's answers.
+// Tests for Tools/bridge/*.js, the script that reads YouTube Music's answers.
 // Run with:  node --test Tools/tests/
 // Each test loads the script afresh with a fake HTTP layer answering canned JSON.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 
-const source = fs.readFileSync(new URL('../bridge.js', import.meta.url), 'utf8');
+// The script's parts, joined in file-name order as Tools/gen-bridge.sh joins them.
+const partsDir = new URL('../bridge/', import.meta.url);
+const source = fs.readdirSync(partsDir).filter((f) => f.endsWith('.js')).sort()
+  .map((f) => fs.readFileSync(new URL(f, partsDir), 'utf8')).join('');
 
 function loadBridge(answer, cfg) {
   globalThis.window = globalThis;

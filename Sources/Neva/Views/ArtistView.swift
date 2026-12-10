@@ -35,10 +35,10 @@ struct ArtistView: View {
                     // A thin page (only a row of long videos, say) wraps its card rows into
                     // grids that fill the screen instead of one row to scroll.
                     let grids = ShelfGrid.rows(for: page.sections)
-                    ForEach(page.sections) { s in
+                    ForEach(page.sections.filter(app.hasVisibleItems)) { s in
                         VStack(alignment: .leading, spacing: 0) {
                             // The popular songs list opened from here gets a cover with the artist's name.
-                            if s.layout == "list" && s.hasTracks {
+                            if s.layout == .list && s.hasTracks {
                                 TrackListSection(section: s, limit: 5, numbered: false)
                                     .environment(\.pageArtist, name)
                             } else {

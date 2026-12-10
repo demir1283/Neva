@@ -3,7 +3,9 @@
 # and attaches it as neva.dmg (always that name, so the README's download link and
 # the app's own updater find it). People who watch the repository for releases get
 # notified, and the app's update check sees the new version.
-# Uses only the token GitHub gives each run; no secrets are stored.
+# Each disk image is signed with the project's Ed25519 key (neva.dmg.sig); the app installs
+# an update only when the signature matches (UpdateSignature.swift). The key is the one
+# stored secret, NEVA_UPDATE_KEY, used only by the signing step; see Tools/update-key.swift.
 name: Release
 
 on:
@@ -62,10 +64,28 @@ jobs:
         timeout-minutes: 20
         run: ./build.sh --package
 
+      - name: Sign the disk images
+        env:
+          NEVA_UPDATE_KEY: ${{ secrets.NEVA_UPDATE_KEY }}
+        run: |
+          if [ -z "$NEVA_UPDATE_KEY" ]; then echo "The NEVA_UPDATE_KEY secret is missing." >&2; exit 1; fi
+          swiftc -O Tools/update-key.swift -o "$RUNNER_TEMP/update-key"
+          # A key the app doesn't know would make every update fail: stop here instead.
+          PUB="$("$RUNNER_TEMP/update-key" public)"
+          if ! grep -qF "\"$PUB\"" Sources/Neva/Engine/UpdateSignature.swift; then
+            echo "NEVA_UPDATE_KEY doesn't match UpdateSignature.publicKey." >&2; exit 1
+          fi
+          for f in dist/neva.dmg dist/YT-Music.dmg; do
+            "$RUNNER_TEMP/update-key" sign "$f" > "$f.sig"
+          done
+          (cd dist && shasum -a 256 neva.dmg YT-Music.dmg > SHA256SUMS && cat SHA256SUMS)
+
       - name: Attach it to the release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         # YT-Music.dmg: the same app for copies still called YT Music (their updater looks
         # for that name); it renames itself to Neva the first time it opens.
-        run: gh release upload "$TAG" dist/neva.dmg dist/YT-Music.dmg --clobber
+        run: |
+          gh release upload "$TAG" dist/neva.dmg dist/neva.dmg.sig dist/YT-Music.dmg dist/YT-Music.dmg.sig \
+            dist/SHA256SUMS --clobber

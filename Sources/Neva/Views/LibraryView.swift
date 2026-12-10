@@ -8,12 +8,16 @@ struct LibraryView: View {
     @ViewState var layouts: [LibraryFilter: LibraryLayout] =
         Dictionary(uniqueKeysWithValues: LibraryFilter.allCases.map { ($0, LibraryLayout.saved($0)) })
 
+    /// Followed artists' own square pictures (their channel avatars), by channel id: the
+    /// library gives the wide banner of their YouTube Music page instead.
+    @ViewState var photos: [String: String] = [:]
+
     private var list: LibraryFilter { app.libraryFilter }
     private var layout: LibraryLayout { layouts[list] ?? .grid }
 
     var body: some View {
         let engine = app.engine
-        let items = engine.library[list]
+        let items = withPhotos(engine.library[list])
         ScrollView {
             VStack(alignment: .leading, spacing: d.v(14, 20)) {
                 bar(count: items.count, paging: engine.libraryPaging.contains(list))
@@ -37,6 +41,7 @@ struct LibraryView: View {
         }
         .animation(.soft, value: list)
         .animation(.soft, value: layout)
+        .task(id: "\(list.rawValue)|\(engine.library[list].count)|\(engine.sessionID)") { await loadPhotos() }
         .navigationTitle(M.t("Kitaplık", "Library"))
         .pageChrome()
         .toolbar {
@@ -47,6 +52,27 @@ struct LibraryView: View {
                 .help(M.t("Kitaplığı yenile", "Refresh library"))
             }
         }
+    }
+
+    private func withPhotos(_ items: [MediaItem]) -> [MediaItem] {
+        guard list == .artists, !photos.isEmpty else { return items }
+        return items.map { item in
+            guard let id = item.browseId, let photo = photos[id] else { return item }
+            var copy = item
+            copy.thumbnail = photo
+            return copy
+        }
+    }
+
+    /// The artists list's channel pictures (kept by the engine while the app runs, so this
+    /// asks YouTube only once); until they come, the library's own pictures.
+    private func loadPhotos() async {
+        guard list == .artists else { return }
+        let ids = app.engine.library[.artists].compactMap(\.browseId).filter { $0.hasPrefix("UC") }
+        guard ids.contains(where: { photos[$0] == nil }) else { return }
+        let found = await app.engine.channelPhotos(ids)
+        guard !Task.isCancelled, !found.isEmpty else { return }
+        withAnimation(.soft) { photos.merge(found) { _, new in new } }
     }
 
     /// The lists as chips (like the home page's), then the count, the order and the layout.
@@ -170,7 +196,7 @@ private struct LibraryRow: View {
     @ViewState var hover = false
 
     private var canPlay: Bool {
-        item.play != nil || item.videoId != nil || item.playlistId != nil || item.kind == "album"
+        item.play != nil || item.videoId != nil || item.playlistId != nil || item.kind == .album
     }
 
     var body: some View {

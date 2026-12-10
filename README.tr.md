@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img alt="Sürüm 3.5.0" src="https://img.shields.io/badge/s%C3%BCr%C3%BCm-3.5.0-ff2d55">
+  <img alt="Sürüm 3.6.0" src="https://img.shields.io/badge/s%C3%BCr%C3%BCm-3.6.0-ff2d55">
   <img alt="macOS 14+" src="https://img.shields.io/badge/macOS-14%2B-000000?logo=apple">
   <img alt="Swift 5.9" src="https://img.shields.io/badge/Swift-5.9-F05138?logo=swift&logoColor=white">
   <img alt="MIT Lisansı" src="https://img.shields.io/badge/lisans-MIT-3c8dbc">
@@ -99,6 +99,7 @@ Ana sayfa YouTube Music'in akışı değildir. Her açtığında Mac'inde yenide
 
 ## Yenilikler
 
+- **3.6 — İmzalı güncellemeler ve daha hızlı açılış:** bir güncelleme yalnızca disk görüntüsü projenin imzasını taşıyorsa kurulur; ana sayfa YouTube Music'in kendi ana sayfası gelir gelmez, Senin için seçildi ile birlikte görünür ve gerisi geldikçe dolar; çalan şarkıyı oynatma barından paylaş (bağlantıyı kopyala, X, WhatsApp, Telegram, Mesajlar, E-posta); şarkılar arası geçişin kendi paneli var; YouTube'dan daha az "çok fazla istek" hatası; büyük N ile Neva ve aynı anda tek Neva.
 - **3.5 — Neva:** uygulamanın yeni bir adı var; ayarlar, oturum ve geçmiş aynen kalır. Senin için seçildi, sanatçının kendi renklerinde bir vitrin; yanında sanatçı fotoğraflı, daha büyük istasyonlar. Çalar çubuğundaki çizgi akarak ilerler; YouTube'da set listesi yoksa 1001Tracklists'ten gelir; en iyi sonuç kartı kapağının renkleriyle parlar.
 - **3.4.1 — Kendi sıran ve set listeleri:** her şeye sağ tıklayıp sıradaki olarak çalabilir, sıraya ekleyebilir ya da sırayı boşaltabilirsin; uzun DJ setlerinin listesi yan panelde görünür — YouTube bölümlerinden, açıklamadan ya da yorumlardan — o an çalan şarkı vurgulanır, bir tıkla istediğin şarkıya geçilir.
 - **3.4 — Yeni sanatçı sayfaları ve kapaklı Ruh Hali ve Türler:** bannerı sayfaya yumuşakça karışan, sanatçının yuvarlak fotoğrafını adının yanında gösteren sanatçı sayfaları; albüm ve çalma listelerinde Dinlenme sütunu; her ruh hali ve tür, kendi renginde, bölgendeki en üst listelerinin kapaklarını taşıyan bir kart; kapağın rengi karta yayılır, üzerine gelince kapaklar deste gibi açılır; albümler, çalma listeleri ve podcast'ler kendi sayfalarından kitaplığa eklenir; her YouTube Music ya da YouTube bağlantısı arama alanından açılır.
@@ -165,7 +166,7 @@ Böyle derlenen kopya kendini aynı klasörden günceller: **Güncelle** orada `
 ```
 Google girişi ─▶ oturum çerezleri ─▶ URLSession
                                        │
-YouTube Music + YouTube verisi ◀── JavaScriptCore'da bridge.js
+YouTube Music + YouTube verisi ◀── JavaScriptCore'da Tools/bridge
                                        │
 Dinleme geçmişi ─▶ ListeningProfile ─▶ ana sayfa · radyo temizliği · yeni çıkanlar
                                        │
@@ -176,7 +177,7 @@ Akış adresi ──▶ yt-dlp-ejs (YouTube'un akış sınamasını çözer)
                  AVPlayer ──▶ seçilen çıkış veya AirPlay
 ```
 
-`Tools/bridge.js` dosyasını düzenlersen Swift kopyasını `./build.sh` (ya da `Tools/gen-bridge.sh`) yazar. Testler: `swift test` (Xcode gerekir) ve `node --test "Tools/tests/*.test.mjs"`; GitHub Actions her push'ta ikisini de çalıştırır.
+Veri betiğini (parçaları `Tools/bridge/` içinde) düzenlersen `./build.sh` (ya da `Tools/gen-bridge.sh`) parçaları birleştirip Swift kopyasını yazar. Testler: `swift test` (Xcode gerekir) ve `node --test "Tools/tests/*.test.mjs"`; GitHub Actions her push'ta ikisini de çalıştırır.
 </details>
 
 <details>

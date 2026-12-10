@@ -83,7 +83,7 @@ struct ListeningSummaryView: View {
         VStack(alignment: .leading, spacing: d.v(8, 10)) {
             SectionTitle(title: M.t("En çok dinlediğin sanatçılar ve kanallar", "Your top artists and channels"))
                 .padding(.horizontal, d.pad)
-            CardCarousel(section: Shelf(id: "summary-artists-\(period.rawValue)", title: "", strapline: nil, layout: "cards",
+            CardCarousel(section: Shelf(id: "summary-artists-\(period.rawValue)", title: "", strapline: nil, layout: .cards,
                                         items: s.topArtists.map(artistItem), more: nil, continuation: nil, top: nil))
         }
 
@@ -117,7 +117,7 @@ struct ListeningSummaryView: View {
 
     /// A card that opens the artist's (or channel's) page; its time under the name.
     private func artistItem(_ a: ListeningSummary.Artist) -> MediaItem {
-        MediaItem(uid: "summary-artist-\(a.id)", kind: "artist", title: a.name, subtitle: Self.duration(a.seconds),
+        MediaItem(uid: "summary-artist-\(a.id)", kind: .artist, title: a.name, subtitle: Self.duration(a.seconds),
                   thumbnail: a.channelId.flatMap { photos[$0] }, videoId: nil, browseId: a.channelId, params: nil,
                   playlistId: nil, artists: [], album: nil, duration: nil, explicit: false, play: nil,
                   wide: false, color: nil)
@@ -125,7 +125,7 @@ struct ListeningSummaryView: View {
 
     /// A song row; how often it was played stands where a list shows the length.
     private func songItem(_ song: ListeningSummary.Song) -> MediaItem {
-        MediaItem(uid: "summary-song-\(song.id)", kind: "song", title: song.title, subtitle: song.artist,
+        MediaItem(uid: "summary-song-\(song.id)", kind: .song, title: song.title, subtitle: song.artist,
                   thumbnail: song.cover ?? "https://i.ytimg.com/vi/\(song.id)/hqdefault.jpg",
                   videoId: song.id, browseId: nil, params: nil, playlistId: nil,
                   artists: zip(song.artists, song.artistIds).map { ArtistRef(name: $0.0, id: $0.1) },

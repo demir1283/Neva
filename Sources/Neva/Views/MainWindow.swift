@@ -351,9 +351,9 @@ struct DetailPage: View {
         // Each destination is its own view: state never carries over between pages.
         Group {
             switch target.kind {
-            case "artist":
+            case .artist:
                 ArtistView(target: target)
-            case "album", "playlist", "podcast", "mix":
+            case .album, .playlist, .podcast, .mix:
                 CollectionView(target: target)
             default:
                 BrowsePageView(target: target)

@@ -284,7 +284,7 @@ struct PlaylistEditorSheet: View {
                     let id = try await app.engine.createPlaylist(title: name, description: details, privacy: privacy,
                                                                  videoIds: first.map { [$0] } ?? [])
                     dismiss()
-                    let target = BrowseTarget(browseId: "VL" + id, params: nil, kind: "playlist", title: name)
+                    let target = BrowseTarget(browseId: "VL" + id, params: nil, kind: .playlist, title: name)
                     app.select(.playlist(target))
                 case .edit(let id, _, _, _):
                     try await app.engine.updatePlaylist(id, title: name, description: details, privacy: privacy)

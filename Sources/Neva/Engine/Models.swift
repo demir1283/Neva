@@ -1,6 +1,100 @@
 import Foundation
 
-// These types mirror the JSON produced by BridgeScript (bridge.js).
+// These types mirror the JSON produced by BridgeScript (Tools/bridge).
+
+/// A word YouTube (or the bridge) writes as a string, with the known ones named. Any other
+/// value is kept as it came instead of failing to decode, so a new kind of item from
+/// YouTube shows up as an unnamed kind rather than breaking a whole page. In JSON, logs
+/// and string interpolation it is the plain string, as before.
+protocol StringCode: RawRepresentable, Hashable, Codable, Sendable, CustomStringConvertible where RawValue == String {
+    init(rawValue: String)
+}
+
+extension StringCode {
+    var description: String { rawValue }
+
+    // Spelled out so the value is always the bare string in JSON (as the bridge writes it
+    // and as saved queues hold it), never a {"rawValue": …} object.
+    init(from decoder: Decoder) throws {
+        self.init(rawValue: try decoder.singleValueContainer().decode(String.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
+/// What an item or a page is: a song, an album, an artist…
+struct MediaKind: StringCode {
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+
+    static let song = MediaKind(rawValue: "song")
+    static let video = MediaKind(rawValue: "video")
+    static let episode = MediaKind(rawValue: "episode")
+    static let album = MediaKind(rawValue: "album")
+    static let playlist = MediaKind(rawValue: "playlist")
+    static let artist = MediaKind(rawValue: "artist")
+    static let podcast = MediaKind(rawValue: "podcast")
+    static let category = MediaKind(rawValue: "category")
+    static let unknown = MediaKind(rawValue: "unknown")
+    /// Made by the app: a YouTube Mix page, and an artist's station on the home page.
+    static let mix = MediaKind(rawValue: "mix")
+    static let artistRadio = MediaKind(rawValue: "artistradio")
+    /// Pages only: any other YouTube Music page (explore, charts, a "see all" list).
+    static let browse = MediaKind(rawValue: "browse")
+}
+
+/// How a row is drawn. The first four come from YouTube Music's pages; the rest are the
+/// app's own home page rows.
+struct ShelfLayout: StringCode {
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+
+    static let cards = ShelfLayout(rawValue: "cards")
+    static let list = ShelfLayout(rawValue: "list")
+    static let nav = ShelfLayout(rawValue: "nav")
+    static let top = ShelfLayout(rawValue: "top")
+    static let shortcuts = ShelfLayout(rawValue: "shortcuts")
+    static let picks = ShelfLayout(rawValue: "picks")
+    static let spotlight = ShelfLayout(rawValue: "spotlight")
+    static let similar = ShelfLayout(rawValue: "similar")
+}
+
+/// What a page's header looks like: an album or playlist, an artist, or a plain title.
+struct HeaderStyle: StringCode {
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+
+    static let collection = HeaderStyle(rawValue: "collection")
+    static let artist = HeaderStyle(rawValue: "artist")
+    static let plain = HeaderStyle(rawValue: "plain")
+}
+
+/// A song's rating, in YouTube's words (sent back to it as they are).
+struct LikeStatus: StringCode {
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+
+    static let like = LikeStatus(rawValue: "LIKE")
+    static let dislike = LikeStatus(rawValue: "DISLIKE")
+    static let indifferent = LikeStatus(rawValue: "INDIFFERENT")
+}
+
+/// The player's repeat button: off, the whole queue, or the song playing.
+enum RepeatMode: String, Sendable {
+    case off = "NONE", all = "ALL", one = "ONE"
+
+    /// The next mode the button goes to.
+    var next: RepeatMode {
+        switch self {
+        case .off: return .all
+        case .all: return .one
+        case .one: return .off
+        }
+    }
+}
 
 struct ArtistRef: Codable, Hashable {
     let name: String
@@ -14,7 +108,7 @@ struct AlbumRef: Codable, Hashable {
 
 struct MediaItem: Codable, Identifiable, Hashable {
     let uid: String
-    let kind: String          // song, video, episode, album, playlist, artist, podcast, category, unknown
+    let kind: MediaKind
     let title: String
     var subtitle: String
     var thumbnail: String?
@@ -69,19 +163,19 @@ struct MediaItem: Codable, Identifiable, Hashable {
         copy.wide = true
         return copy
     }
-    var isArtist: Bool { kind == "artist" }
+    var isArtist: Bool { kind == .artist }
 
     var typeLabel: String {
         switch kind {
-        case "album": return M.t("Albüm", "Album")
-        case "playlist": return M.t("Çalma listesi", "Playlist")
-        case "artist": return M.t("Sanatçı", "Artist")
-        case "podcast": return "Podcast"
-        case "episode": return M.t("Bölüm", "Episode")
-        case "video": return "Video"
-        case "song": return M.t("Şarkı", "Song")
-        case "mix": return "Mix"
-        case "artistradio": return M.t("Radyo", "Radio")
+        case .album: return M.t("Albüm", "Album")
+        case .playlist: return M.t("Çalma listesi", "Playlist")
+        case .artist: return M.t("Sanatçı", "Artist")
+        case .podcast: return "Podcast"
+        case .episode: return M.t("Bölüm", "Episode")
+        case .video: return "Video"
+        case .song: return M.t("Şarkı", "Song")
+        case .mix: return "Mix"
+        case .artistRadio: return M.t("Radyo", "Radio")
         default: return ""
         }
     }
@@ -105,7 +199,7 @@ struct Shelf: Codable, Identifiable {
     let id: String
     let title: String
     let strapline: String?
-    let layout: String        // cards, list, nav, top
+    let layout: ShelfLayout
     var items: [MediaItem]
     let more: MoreLink?
     var continuation: String?
@@ -123,7 +217,7 @@ struct FilterChip: Codable, Hashable, Identifiable {
 }
 
 struct PageHeader: Codable {
-    let style: String         // collection, artist, plain
+    let style: HeaderStyle
     let title: String
     let subtitle: String
     let secondSubtitle: String
@@ -221,6 +315,24 @@ enum PlaylistPrivacy: String, CaseIterable, Identifiable {
     }
 }
 
+/// Where a page is: what to ask YouTube Music for (browseId + params) and what kind of
+/// page it is. Used by the app to navigate and by the engine to load and cache pages.
+struct BrowseTarget: Hashable {
+    var browseId: String
+    var params: String?
+    var kind: MediaKind
+    var title: String?
+    /// Set on an artist's popular songs list: the page gets a made cover with the artist's
+    /// name ("<Artist> · Popüler şarkılar") instead of a picture.
+    var coverArtist: String? = nil
+    /// A mix's page (kind "mix", `params` its play endpoint): its cover and subtitle,
+    /// which no YouTube Music page gives.
+    var cover: String? = nil
+    var about: String? = nil
+
+    static let likedSongs = BrowseTarget(browseId: "VLLM", params: nil, kind: .playlist, title: M.t("Beğenilen Müzikler", "Liked Music"))
+}
+
 struct BrowsePage: Codable {
     let header: PageHeader?
     let chips: [FilterChip]
@@ -291,7 +403,7 @@ struct QueueEntry: Codable, Identifiable, Equatable {
     var art: String? = nil
     var artists: [ArtistRef]? = nil
     var album: AlbumRef? = nil
-    var like: String? = nil
+    var like: LikeStatus? = nil
     /// YouTube's kind of upload: MUSIC_VIDEO_TYPE_ATV (song), _OMV (music video), _UGC
     /// (user upload)…
     var videoType: String? = nil
@@ -341,7 +453,7 @@ struct YouTubeVideo: Decodable {
     let avatar: String?
 }
 
-/// One entry of YouTube's notifications (the bell), see ytNotifications in bridge.js.
+/// One entry of YouTube's notifications (the bell), see ytNotifications in Tools/bridge.
 struct YouTubeNotification: Decodable {
     /// video (upload, premiere, live stream), short, comment, post, other.
     let kind: String
@@ -362,7 +474,7 @@ struct NotificationFeed: Decodable {
     let summary: String
 }
 
-/// A video's channel and YouTube category (see ytVideoInfo in bridge.js).
+/// A video's channel and YouTube category (see ytVideoInfo in Tools/bridge).
 struct YouTubeVideoInfo: Decodable {
     let channelId: String?
     let channel: String
@@ -370,9 +482,18 @@ struct YouTubeVideoInfo: Decodable {
     let seconds: Double
 }
 
-/// A listening report started with YouTube (see trackStart in bridge.js).
+/// A listening report started with YouTube (see trackStart in Tools/bridge).
 struct ListenTicket: Decodable {
     let session: String?
+}
+
+/// YouTube Music's playlist ids. "RD…" are the mixes and radios it builds as you play,
+/// except "RDCLAK…": its editorial playlists ("Presenting …", "Sertifikalı Pop"), pages
+/// like any other that can be kept in the library.
+enum PlaylistID {
+    static func plain(_ id: String) -> String { id.hasPrefix("VL") ? String(id.dropFirst(2)) : id }
+    static func isEditorial(_ id: String) -> Bool { plain(id).hasPrefix("RDCLAK") }
+    static func isMix(_ id: String) -> Bool { plain(id).hasPrefix("RD") && !isEditorial(id) }
 }
 
 struct BootInfo: Codable {
@@ -426,7 +547,7 @@ struct PlayerData: Codable {
 
 struct BylineLink: Codable, Hashable {
     let text: String
-    let kind: String          // artist, album
+    let kind: MediaKind       // artist, album
     let id: String
 }
 
@@ -441,14 +562,20 @@ struct TrackInfo: Equatable {
     let links: [BylineLink]
 
     var artistLinks: [ArtistRef] {
-        links.filter { $0.kind == "artist" }.map { ArtistRef(name: $0.text, id: $0.id) }
+        links.filter { $0.kind == .artist }.map { ArtistRef(name: $0.text, id: $0.id) }
     }
-    var albumLink: BylineLink? { links.first { $0.kind == "album" } }
+    var albumLink: BylineLink? { links.first { $0.kind == .album } }
 }
 
 struct TrackMeta: Codable, Equatable {
     let artists: [ArtistRef]
     let album: AlbumRef?
+}
+
+/// A track's links together with the track they belong to (YTMusic.trackMeta).
+struct TrackMetaState: Equatable {
+    let videoId: String
+    let meta: TrackMeta?
 }
 
 struct AccountInfo: Codable, Equatable {

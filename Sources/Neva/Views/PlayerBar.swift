@@ -112,9 +112,9 @@ private struct TransportControls: View {
             .help(e.isPlaying ? M.t("Duraklat", "Pause") : M.t("Çal", "Play"))
             ToolbarIconButton(system: "forward.fill", size: 16, bounce: true, help: M.t("Sonraki", "Next")) { e.next() }
             if !compact {
-                ToolbarIconButton(system: e.repeatMode == "ONE" ? "repeat.1" : "repeat", size: 14,
-                                  active: e.repeatMode != "NONE",
-                                  help: M.t("Tekrarlama: \(e.repeatMode == "NONE" ? "Kapalı" : (e.repeatMode == "ALL" ? "Tümü" : "Tek şarkı"))", "Repeat: \(e.repeatMode == "NONE" ? "Off" : (e.repeatMode == "ALL" ? "All" : "One song"))")) {
+                ToolbarIconButton(system: e.repeatMode == .one ? "repeat.1" : "repeat", size: 14,
+                                  active: e.repeatMode != .off,
+                                  help: M.t("Tekrarlama: \(e.repeatMode == .off ? "Kapalı" : (e.repeatMode == .all ? "Tümü" : "Tek şarkı"))", "Repeat: \(e.repeatMode == .off ? "Off" : (e.repeatMode == .all ? "All" : "One song"))")) {
                     e.cycleRepeat()
                 }
             }
@@ -281,19 +281,20 @@ private struct TrailingControls: View {
     /// Width of the volume slider.
     var slider: CGFloat = 80
     @Environment(AppModel.self) private var app
-    @AppStorage(YTMusic.crossfadeKey) private var crossfade = 0
+    @AppStorage(AudioSettings.crossfadeKey) private var crossfade = 0
 
     var body: some View {
         let e = app.engine
         HStack(spacing: 4) {
             if !compact {
-                ToolbarIconButton(system: e.likeStatus == "DISLIKE" ? "hand.thumbsdown.fill" : "hand.thumbsdown",
+                ToolbarIconButton(system: e.likeStatus == .dislike ? "hand.thumbsdown.fill" : "hand.thumbsdown",
                                   size: 14, help: M.t("Beğenmedim", "Dislike")) { e.dislike() }
                     .disabled(e.track == nil)
             }
-            ToolbarIconButton(system: e.likeStatus == "LIKE" ? "hand.thumbsup.fill" : "hand.thumbsup",
-                              size: 14, active: e.likeStatus == "LIKE", help: M.t("Beğen", "Like")) { e.like() }
+            ToolbarIconButton(system: e.likeStatus == .like ? "hand.thumbsup.fill" : "hand.thumbsup",
+                              size: 14, active: e.likeStatus == .like, help: M.t("Beğen", "Like")) { e.like() }
                 .disabled(e.track == nil)
+            if !compact { ShareButton() }
             if !compact && e.loggedIn {
                 let saved = !e.savedIn.isEmpty
                 ToolbarIconButton(system: saved ? "text.badge.checkmark" : "text.badge.plus", size: 14, active: saved,

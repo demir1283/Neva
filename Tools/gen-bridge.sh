@@ -1,27 +1,37 @@
 #!/bin/bash
-# Writes Sources/Neva/Engine/BridgeScript.swift from Tools/bridge.js, the readable
-# source of the script the app runs. build.sh calls it before every build, and GitHub
-# Actions checks that the committed copy matches. Edit bridge.js, never the Swift copy.
+# Writes Sources/Neva/Engine/BridgeScript.swift from Tools/bridge/*.js, the readable
+# source of the script the app runs: its parts, joined in file-name order (00-, 10-, …).
+# build.sh calls this before every build, and GitHub Actions checks that the committed
+# copy matches. Edit the parts, never the Swift copy.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-SRC="Tools/bridge.js"
+# The same order everywhere (the tests sort the names the same way).
+export LC_ALL=C
+PARTS=(Tools/bridge/*.js)
 OUT="Sources/Neva/Engine/BridgeScript.swift"
 
-if grep -q '"""#' "$SRC"; then
-  echo "bridge.js contains \"\"\"# and can't be embedded in a Swift raw string." >&2
-  exit 1
-fi
+[ -e "${PARTS[0]}" ] || { echo "Tools/bridge/ has no .js parts." >&2; exit 1; }
+for p in "${PARTS[@]}"; do
+  if grep -q '"""#' "$p"; then
+    echo "$p contains \"\"\"# and can't be embedded in a Swift raw string." >&2
+    exit 1
+  fi
+  # Joined as they are: a part without a last line break would run into the next one.
+  if [ -n "$(tail -c 1 "$p")" ]; then
+    echo "$p must end with a line break." >&2
+    exit 1
+  fi
+done
 
 {
   cat <<'HEAD'
-// Generated from Tools/bridge.js — YouTube Music's data API, run by the app in its own
+// Generated from Tools/bridge/*.js — YouTube Music's data API, run by the app in its own
 // JavaScriptCore context (NativeCore). No web page is involved.
 
 enum BridgeScript {
     static let source: String = #"""
 HEAD
-  cat "$SRC"
-  [ -z "$(tail -c 1 "$SRC")" ] || echo
+  cat "${PARTS[@]}"
   cat <<'TAIL'
 """#
 
@@ -35,5 +45,5 @@ if cmp -s "$OUT.tmp" "$OUT"; then
   rm -f "$OUT.tmp"
 else
   mv "$OUT.tmp" "$OUT"
-  echo "▸ BridgeScript.swift, bridge.js'ten yenilendi"
+  echo "▸ BridgeScript.swift, Tools/bridge/ parçalarından yenilendi"
 fi

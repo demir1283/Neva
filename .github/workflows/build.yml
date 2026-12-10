@@ -60,7 +60,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: The embedded bridge matches Tools/bridge.js
+      - name: The embedded bridge matches Tools/bridge/
         run: |
           ./Tools/gen-bridge.sh
           git diff --exit-code Sources/Neva/Engine/BridgeScript.swift \

@@ -16,7 +16,7 @@ DISPLAY_NAME="Neva"              # name shown in Finder, Dock and the menu bar
 BUNDLE_ID="io.github.demir1283.ytmusic"
 APP="$DISPLAY_NAME.app"
 OLD_APP="YT Music.app"           # the app's former name
-VERSION="3.5.0"                  # shown in "About Neva"
+VERSION="3.6.0"                  # shown in "About Neva"
 BUILD_NUMBER="2"
 MODE="${1:-}"
 
@@ -32,7 +32,7 @@ if [ -d .build ] && [ "$(cat .build/.toolchain 2>/dev/null)" != "$TOOLCHAIN" ]; 
   rm -rf .build
 fi
 
-# The script the app runs is edited in Tools/bridge.js; its Swift copy is written here.
+# The script the app runs is edited in Tools/bridge/ (its parts); its Swift copy is written here.
 ./Tools/gen-bridge.sh
 
 if [ "$MODE" = "--package" ]; then
