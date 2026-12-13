@@ -55,7 +55,7 @@ final class LyricsCenter {
             if let list = await e.tracklist(videoId: t.videoId, duration: cur.duration), list.entries.count >= 3 {
                 guard !Task.isCancelled, videoId == t.videoId else { return }
                 setlist = list.entries
-                setlistLink = list.link.flatMap(URL.init(string:))
+                setlistLink = list.link.flatMap(URL.init(string:)).flatMap { Self.isSetlistLink($0) ? $0 : nil }
                 setlistSource = list.sourceLabel
                 state = .available
                 return
@@ -79,5 +79,14 @@ final class LyricsCenter {
         synced = s
         plain = p
         state = s.isEmpty && p.isEmpty ? .none : .available
+    }
+}
+
+extension LyricsCenter {
+    /// A set list's page on 1001Tracklists, over HTTPS: the only address the set list's
+    /// "From 1001Tracklists" link opens.
+    nonisolated static func isSetlistLink(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "https" && url.host?.lowercased() == "www.1001tracklists.com"
+            && url.path.hasPrefix("/tracklist/")
     }
 }

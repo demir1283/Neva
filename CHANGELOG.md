@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Set lists with times again from 1001Tracklists.** The site changed how its pages tie each song to the minute it starts, and its lists came without times; they are read again, and a click on a song jumps there. A list with times now always comes first: when 1001Tracklists' list has no times, more of the video's comments are read for one that has, before any list without times is shown.
+- **Tighter security.** The app talks only to YouTube, Google, 1001Tracklists and GitHub, over HTTPS, and your account's signature goes to YouTube alone; 1001Tracklists' cookies are no longer kept with your account's (those kept before are removed once). Updates are downloaded only from GitHub, in a session and folder of their own, and the new app's code signature is checked in full before it replaces this one. The sign-in window opens web pages only. The diagnostic log next to the app, your listening history and the saved stream solver can be read by your user account only, and the saved solver is checked before it runs again (a damaged one is downloaded afresh).
+
 ## 3.6.0 — 2026-12-10
 
 Updates checked against the project's signature before they install; a home page that shows as soon as YouTube Music's own home has come, Picked for you included; sharing from the player bar; a crossfade panel; fewer "too many requests"; Neva with a capital N, and one Neva at a time.

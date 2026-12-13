@@ -42,12 +42,22 @@ final class Updater {
         asset(named: dmg.lastPathComponent + ".sig", in: release)
     }
 
-    /// A release asset's download address, by its name in any letter case.
+    /// A release asset's download address, by its name in any letter case; only one on
+    /// GitHub (isTrustedGitHubURL).
     private nonisolated static func asset(named name: String, in release: [String: Any]) -> URL? {
         let assets = release["assets"] as? [[String: Any]] ?? []
         return assets.first { ($0["name"] as? String)?.caseInsensitiveCompare(name) == .orderedSame }
             .flatMap { $0["browser_download_url"] as? String }
             .flatMap(URL.init(string:))
+            .flatMap { isTrustedGitHubURL($0) ? $0 : nil }
+    }
+
+    /// GitHub over HTTPS: its pages and the hosts its downloads come from. What the
+    /// releases API answers is opened or downloaded only from there.
+    nonisolated static func isTrustedGitHubURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return false }
+        return ["github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"].contains(host)
+            || host.hasSuffix(".githubusercontent.com")
     }
 
     enum Phase: Equatable {
@@ -158,7 +168,8 @@ final class Updater {
             }
             let version = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
             if Self.isNewer(version, than: Self.current) {
-                let page = (json["html_url"] as? String).flatMap(URL.init(string:)) ?? Self.releasesPage
+                let page = (json["html_url"] as? String).flatMap(URL.init(string:))
+                    .flatMap { Self.isTrustedGitHubURL($0) ? $0 : nil } ?? Self.releasesPage
                 let dmg = Self.dmgAsset(in: json)
                 let release = Release(version: version, notes: json["body"] as? String ?? "", url: page,
                                       dmg: dmg, signature: dmg.flatMap { Self.signatureAsset(for: $0, in: json) })
@@ -276,26 +287,40 @@ final class Updater {
         phase = .updating(0.02)
         EngineLog.write("Güncelleme başladı (dmg): \(available?.version ?? "?")")
         Task {
-            let image = FileManager.default.temporaryDirectory.appendingPathComponent("neva-update.dmg")
+            // A folder of its own for this download (only this user can open it), removed
+            // with everything in it whatever happens.
+            let fm = FileManager.default
+            let folder = fm.temporaryDirectory.appendingPathComponent("neva-update-\(UUID().uuidString)", isDirectory: true)
+            let image = folder.appendingPathComponent("neva-update.dmg")
+            // Its own session: no cookies, no cache, nothing shared with the rest of the app.
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.urlCache = nil
+            cfg.httpCookieStorage = nil
+            let session = URLSession(configuration: cfg)
+            defer {
+                session.finishTasksAndInvalidate()
+                try? fm.removeItem(at: folder)
+            }
             do {
+                try fm.createDirectory(at: folder, withIntermediateDirectories: true,
+                                       attributes: [.posixPermissions: 0o700])
                 guard let signature, UpdateSignature.isConfigured else {
                     throw UpdateError(errorDescription: Self.unverified)
                 }
                 var sigRequest = URLRequest(url: signature)
                 sigRequest.setValue("neva/\(Self.current)", forHTTPHeaderField: "User-Agent")
-                let (sigData, sigResponse) = try await URLSession.shared.data(for: sigRequest)
+                let (sigData, sigResponse) = try await session.data(for: sigRequest)
                 guard (sigResponse as? HTTPURLResponse)?.statusCode == 200 else {
                     throw UpdateError(errorDescription: Self.unverified)
                 }
                 var request = URLRequest(url: dmg)
                 request.setValue("neva/\(Self.current)", forHTTPHeaderField: "User-Agent")
-                let (file, response) = try await URLSession.shared.download(for: request, delegate: DownloadProgress())
+                let (file, response) = try await session.download(for: request, delegate: DownloadProgress())
                 guard (response as? HTTPURLResponse)?.statusCode == 200 else {
                     try? FileManager.default.removeItem(at: file)
                     throw UpdateError(errorDescription: M.t("Disk görüntüsü indirilemedi.", "The disk image couldn't be downloaded."))
                 }
-                try? FileManager.default.removeItem(at: image)
-                try FileManager.default.moveItem(at: file, to: image)
+                try fm.moveItem(at: file, to: image)
                 phase = .updating(0.87)
                 // Read and checked off the main thread: the image is tens of megabytes.
                 let verified = await Task.detached(priority: .userInitiated) {
@@ -316,7 +341,6 @@ final class Updater {
                 let installed = output.components(separatedBy: "\n").last { $0.hasPrefix("kuruldu: ") }
                 M.relaunch(at: installed.map { String($0.dropFirst("kuruldu: ".count)) })
             } catch {
-                try? FileManager.default.removeItem(at: image)
                 phase = .failed(error.localizedDescription)
                 EngineLog.write("Güncelleme başarısız (dmg): \(error.localizedDescription)")
             }
@@ -350,7 +374,7 @@ final class Updater {
         NEW="$DIR/$APP"
         rm -rf "$DIR/.$APP.new" "$DIR/.$APP.old"
         ditto "$MNT/$APP" "$DIR/.$APP.new"
-        codesign --verify "$DIR/.$APP.new"
+        codesign --verify --deep --strict "$DIR/.$APP.new"
         [ -e "$NEW" ] && mv "$NEW" "$DIR/.$APP.old"
         mv "$DIR/.$APP.new" "$NEW"
         rm -rf "$DIR/.$APP.old"

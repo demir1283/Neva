@@ -58,8 +58,12 @@ final class ListeningLog: Sendable {
         let url = url
         queue.async {
             let fm = FileManager.default
-            try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if !fm.fileExists(atPath: url.path) { fm.createFile(atPath: url.path, contents: nil) }
+            // Readable by this user only: the folder 0700, the file 0600.
+            try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                    attributes: [.posixPermissions: 0o700])
+            if !fm.fileExists(atPath: url.path) {
+                fm.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600])
+            }
             guard let h = try? FileHandle(forWritingTo: url) else { return }
             let size = (try? h.seekToEnd()) ?? 0
             try? h.write(contentsOf: line)
@@ -77,6 +81,8 @@ final class ListeningLog: Sendable {
             kept.append(0x0A)
         }
         try? kept.write(to: url, options: .atomic)
+        // An atomic write makes a new file: it gets this user's access only again.
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
     /// Everything recorded, oldest first (read off the main thread).

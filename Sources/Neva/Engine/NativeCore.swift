@@ -49,7 +49,9 @@ final class NativeCore: BridgeTransport, @unchecked Sendable {
         let userAgent = YTAuth.userAgent
         let http: @convention(block) (String, String, String, String, String, JSValue, JSValue) -> Void = {
             [weak self] url, method, headersJSON, body, auth, resolve, reject in
-            guard let u = URL(string: url) else {
+            // Only YouTube's and Google's sites, and 1001Tracklists (set lists), over HTTPS.
+            guard let u = URL(string: url), YTAuth.isAllowedBridgeURL(u) else {
+                EngineLog.write("İzin verilmeyen adres reddedildi: \(URL(string: url)?.host ?? "?")")
                 reject.call(withArguments: [M.t("Geçersiz adres", "Invalid address")])
                 return
             }
@@ -61,7 +63,9 @@ final class NativeCore: BridgeTransport, @unchecked Sendable {
                let h = (try? JSONSerialization.jsonObject(with: d)) as? [String: String] {
                 for (k, v) in h { req.setValue(v, forHTTPHeaderField: k) }
             }
-            if !auth.isEmpty, let a = YTAuth.authorization(origin: auth) {
+            // The account's signature goes to YouTube only.
+            if !auth.isEmpty, let host = u.host, YTAuth.isYouTubeAuthHost(host),
+               let a = YTAuth.authorization(origin: auth) {
                 req.setValue(a, forHTTPHeaderField: "Authorization")
             }
             if !body.isEmpty { req.httpBody = Data(body.utf8) }
@@ -70,8 +74,11 @@ final class NativeCore: BridgeTransport, @unchecked Sendable {
             let request = req
             let core = self
             let priority = core?.priority ?? .high
+            // The account's cookies only for YouTube's and Google's sites; another site's
+            // requests go without them, and what it sets is kept in memory only.
+            let via = YTAuth.isGoogleHost(u.host ?? "") ? session : NoCacheSession.shared
             Task.detached {
-                let (data, status, error) = await RequestGate.shared.send(request, with: session, priority: priority)
+                let (data, status, error) = await RequestGate.shared.send(request, with: via, priority: priority)
                 let text = String(decoding: data ?? Data(), as: UTF8.self)
                 let message = error?.localizedDescription
                 queue.async {
@@ -131,6 +138,7 @@ final class NativeCore: BridgeTransport, @unchecked Sendable {
 
     /// Plain GET with the account cookies (used once at start to read the page's config).
     func fetchText(_ url: URL) async throws -> String {
+        guard YTAuth.isAllowedBridgeURL(url) else { throw URLError(.unsupportedURL) }
         var req = URLRequest(url: url)
         req.setValue(YTAuth.userAgent, forHTTPHeaderField: "User-Agent")
         req.setValue(YTAuth.acceptLanguage, forHTTPHeaderField: "Accept-Language")
@@ -178,7 +186,47 @@ enum YTAuth {
     }
 
     private static func isAccountCookie(_ c: HTTPCookie) -> Bool {
-        c.domain.contains("youtube.com") || c.domain.contains("google.com")
+        isGoogleHost(c.domain)
+    }
+
+    // MARK: Which sites (the bridge's requests, the account's cookies, the sign-in sheet)
+
+    /// youtube.com or google.com, or a site under them ("music.youtube.com"). A cookie's
+    /// domain may start with a dot (".youtube.com").
+    static func isGoogleHost(_ host: String) -> Bool {
+        let h = bare(host)
+        return ["youtube.com", "google.com"].contains { h == $0 || h.hasSuffix("." + $0) }
+    }
+
+    /// Where the account's signature (`authorization`) may go: YouTube's sites.
+    static func isYouTubeAuthHost(_ host: String) -> Bool {
+        let h = bare(host)
+        return h == "youtube.com" || h.hasSuffix(".youtube.com")
+    }
+
+    /// What the data script may ask for: YouTube's and Google's sites, and 1001Tracklists
+    /// (set lists), over HTTPS.
+    static func isAllowedBridgeURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https", let host = url.host else { return false }
+        let h = bare(host)
+        return isGoogleHost(h) || h == "www.1001tracklists.com" || h == "1001tracklists.com"
+    }
+
+    /// Where the sign-in sheet may go: any HTTPS page (a company's own sign-in included)
+    /// and WebKit's own blank pages; no files, data, scripts or other apps' links.
+    static func isAllowedLoginURL(_ url: URL) -> Bool {
+        switch url.scheme?.lowercased() {
+        case "https": return true
+        case "about": return ["about:blank", "about:srcdoc"].contains(url.absoluteString.lowercased())
+        default: return false
+        }
+    }
+
+    private static func bare(_ host: String) -> String {
+        var h = host.lowercased()
+        while h.hasPrefix(".") { h.removeFirst() }
+        while h.hasSuffix(".") { h.removeLast() }
+        return h
     }
 
     /// Copies the sign-in cookies from the sign-in sheet's store (WebKit) to the app's own.
@@ -239,6 +287,13 @@ enum StorageCleanup {
         }
         // The big saved queue of earlier versions.
         UserDefaults.standard.removeObject(forKey: "lastSession")
+        // Cookies other sites (1001Tracklists) set in the account's store before 3.7: their
+        // requests now go without it. Done once.
+        if !UserDefaults.standard.bool(forKey: "cleanedOtherCookies") {
+            let storage = HTTPCookieStorage.shared
+            for c in storage.cookies ?? [] where !YTAuth.isGoogleHost(c.domain) { storage.deleteCookie(c) }
+            UserDefaults.standard.set(true, forKey: "cleanedOtherCookies")
+        }
         // Web data left by the old hidden web player / sign-in page: keep only cookies
         // (the sign-in). Done once.
         if !UserDefaults.standard.bool(forKey: "cleanedWebData2") {

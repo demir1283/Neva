@@ -43,6 +43,12 @@ final class DashToHLS: NSObject, AVAssetResourceLoaderDelegate {
     /// then played as it is.
     func playlist(for stream: ResolvedStream, key: String) async -> URL? {
         guard let header = stream.initRange, let index = stream.indexRange else { return nil }
+        // Written into the playlist as it is: only YouTube's own stream servers, and nothing
+        // that could break a line of it.
+        guard Self.isPlaylistSafe(stream.url) else {
+            EngineLog.write("HLS \(key): akış adresi beklenmedik; dosya doğrudan çalınacak")
+            return nil
+        }
         var req = URLRequest(url: stream.url)
         for (k, v) in stream.headers { req.setValue(v, forHTTPHeaderField: k) }
         req.setValue("bytes=\(index.lowerBound)-\(index.upperBound)", forHTTPHeaderField: "Range")
@@ -136,6 +142,14 @@ final class DashToHLS: NSObject, AVAssetResourceLoaderDelegate {
         }
         if current.size > 0 { parts.append(current) }
         return parts
+    }
+
+    /// HTTPS from googlevideo.com, without a line break or a quote (the playlist names the
+    /// address in quotes, one per line).
+    static func isPlaylistSafe(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased(),
+              host == "googlevideo.com" || host.hasSuffix(".googlevideo.com") else { return false }
+        return !url.absoluteString.unicodeScalars.contains { $0 == "\n" || $0 == "\r" || $0 == "\"" }
     }
 
     private static func playlistText(url: URL, header: ClosedRange<Int>, parts: [Piece]) -> String {

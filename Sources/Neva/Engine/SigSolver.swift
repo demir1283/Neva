@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import JavaScriptCore
 
@@ -45,7 +46,15 @@ actor SigSolver {
     static func playerID(_ url: URL) -> String {
         let parts = url.path.split(separator: "/")
         if let i = parts.firstIndex(of: "player"), parts.indices.contains(i + 1) { return String(parts[i + 1]) }
-        return String(url.path.hashValue)
+        // An address of another shape: the same id every time (a hash of the path).
+        return String(digest(url.path).prefix(16))
+    }
+
+    /// A player id fit for a file name: 8 to 16 hexadecimal characters. Any other is
+    /// solved in memory only, never read from or written to disk.
+    static func isSafePlayerID(_ id: String) -> Bool {
+        let hex = Set("0123456789abcdefABCDEF")
+        return (8...16).contains(id.count) && id.allSatisfy { hex.contains($0) }
     }
 
     /// Makes sure the solver for this player version is ready. Returns its signature timestamp.
@@ -79,8 +88,9 @@ actor SigSolver {
     private func load(id: String, variant: String, url playerURL: URL) async throws -> (JSContext, Int?) {
         let preFile = Self.solverDir.appendingPathComponent("ejs-\(EJSScripts.version)-\(id)-\(variant).js")
         let stsFile = Self.solverDir.appendingPathComponent("ejs-\(EJSScripts.version)-\(id)-\(variant).sts")
-        var pre = try? String(contentsOf: preFile, encoding: .utf8)
-        var foundSts = (try? String(contentsOf: stsFile, encoding: .utf8)).flatMap { Int($0) }
+        let onDisk = Self.isSafePlayerID(id)
+        var pre = onDisk ? Self.savedSolver(preFile) : nil
+        var foundSts = onDisk ? (try? String(contentsOf: stsFile, encoding: .utf8)).flatMap { Int($0) } : nil
         if pre != nil { EngineLog.write("Çözücü diskten yüklendi (\(id), \(variant))") }
 
         let c = JSContext()!
@@ -118,7 +128,7 @@ actor SigSolver {
                 throw StreamError.unplayable(M.t("Çözücü hazırlanamadı: \(jsError ?? "bilinmeyen hata")", "The solver couldn't be prepared: \(jsError ?? "unknown error")"))
             }
             pre = s
-            Self.saveSolver(s, sts: foundSts, pre: preFile, stsFile: stsFile)
+            if onDisk { Self.saveSolver(s, sts: foundSts, pre: preFile, stsFile: stsFile) }
             EngineLog.write(String(format: "Çözücü hazır (%@, indirme %.1f sn, hazırlama %.1f sn)", variant,
                                    started.timeIntervalSince(fetchStarted), Date().timeIntervalSince(started)))
         }
@@ -163,19 +173,59 @@ actor SigSolver {
     /// Forget a broken cached solver (e.g. after YouTube rejected the deciphered URL).
     func invalidate() {
         try? FileManager.default.removeItem(at: Self.solverDir)
+        Self.forgetDigest()
         ctx = nil
         loadedPlayer = nil
     }
 }
 
 extension SigSolver {
-    /// Writes the prepared solver, keeping only this player version on disk.
+    /// Where the saved solver's SHA-256 is kept, with the name of its file: it is checked
+    /// before the solver is run again (a file cut short or damaged is prepared afresh).
+    private static let digestFileKey = "solverKey"
+    private static let digestKey = "solverSha256"
+
+    /// Writes the prepared solver, keeping only this player version on disk: a folder only
+    /// this user can open (0700), files only this user can read (0600), and its SHA-256.
     static func saveSolver(_ code: String, sts: Int?, pre: URL, stsFile: URL) {
         let fm = FileManager.default
         try? fm.removeItem(at: solverDir)
-        try? fm.createDirectory(at: solverDir, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: solverDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try? code.write(to: pre, atomically: true, encoding: .utf8)
-        if let sts { try? String(sts).write(to: stsFile, atomically: true, encoding: .utf8) }
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: pre.path)
+        if let sts {
+            try? String(sts).write(to: stsFile, atomically: true, encoding: .utf8)
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: stsFile.path)
+        }
+        UserDefaults.standard.set(pre.lastPathComponent, forKey: digestFileKey)
+        UserDefaults.standard.set(digest(code), forKey: digestKey)
+    }
+
+    /// The saved solver, if its SHA-256 is the one written with it; otherwise the file goes
+    /// and nil is returned (it is downloaded and prepared again).
+    static func savedSolver(_ file: URL) -> String? {
+        guard let code = try? String(contentsOf: file, encoding: .utf8) else { return nil }
+        let defaults = UserDefaults.standard
+        if defaults.string(forKey: digestFileKey) == file.lastPathComponent,
+           solverDigestMatches(code, defaults.string(forKey: digestKey) ?? "") {
+            return code
+        }
+        EngineLog.write("Çözücü önbellek özeti uyuşmadı, yeniden indiriliyor")
+        try? FileManager.default.removeItem(at: file)
+        return nil
+    }
+
+    static func solverDigestMatches(_ code: String, _ hex: String) -> Bool {
+        !hex.isEmpty && digest(code) == hex.lowercased()
+    }
+
+    static func digest(_ text: String) -> String {
+        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func forgetDigest() {
+        UserDefaults.standard.removeObject(forKey: digestFileKey)
+        UserDefaults.standard.removeObject(forKey: digestKey)
     }
 }
 
@@ -199,8 +249,10 @@ enum EngineLog {
             if fm.fileExists(atPath: url.path) {
                 try? fm.removeItem(at: previousURL)
                 try? fm.moveItem(at: url, to: previousURL)
+                ownOnly(previousURL)
             }
             try? Data().write(to: url)
+            ownOnly(url)
         }
     }
 
@@ -221,7 +273,14 @@ enum EngineLog {
                 h.seekToEndOfFile(); h.write(data); try? h.close()
             } else {
                 try? data.write(to: url)
+                ownOnly(url)
             }
         }
+    }
+
+    /// The log sits next to the app (often in /Applications, where every user can read):
+    /// it is made readable by this user only (0600).
+    private static func ownOnly(_ file: URL) {
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
     }
 }

@@ -1400,3 +1400,136 @@ final class SharingTests: XCTestCase {
         XCTAssertEqual(Sharing.text(title: "Song", artist: ""), "Song")
     }
 }
+
+/// Which sites the data script may reach, and where the account's cookies and signature go.
+final class SecurityHostTests: XCTestCase {
+    func testGoogleHosts() {
+        for host in ["music.youtube.com", ".youtube.com", "youtube.com", "google.com", "suggestqueries.google.com", "WWW.YouTube.COM"] {
+            XCTAssertTrue(YTAuth.isGoogleHost(host), host)
+        }
+        for host in ["youtube.com.example.net", "notyoutube.com", "google.com.evil", "evilgoogle.com", "", "."] {
+            XCTAssertFalse(YTAuth.isGoogleHost(host), host)
+        }
+    }
+
+    func testTheSignatureGoesToYouTubeOnly() {
+        XCTAssertTrue(YTAuth.isYouTubeAuthHost("music.youtube.com"))
+        XCTAssertTrue(YTAuth.isYouTubeAuthHost("www.youtube.com"))
+        XCTAssertFalse(YTAuth.isYouTubeAuthHost("www.1001tracklists.com"))
+        XCTAssertFalse(YTAuth.isYouTubeAuthHost("accounts.google.com"))
+        XCTAssertFalse(YTAuth.isYouTubeAuthHost("youtube.com.evil.example"))
+    }
+
+    func testBridgeAddresses() {
+        let allowed = [
+            "https://music.youtube.com/youtubei/v1/browse",
+            "https://www.youtube.com/youtubei/v1/next",
+            "https://suggestqueries.google.com/complete/search?q=a",
+            "https://www.1001tracklists.com/search/result.php",
+            "https://1001tracklists.com/tracklist/abc/",
+        ]
+        for a in allowed { XCTAssertTrue(YTAuth.isAllowedBridgeURL(URL(string: a)!), a) }
+        let refused = [
+            "http://music.youtube.com/youtubei/v1/browse",
+            "file:///tmp/page.html",
+            "https://www.1001tracklists.com@evil.example/",
+            "https://evil.example/youtube.com",
+            "https://tracklists.com.evil.example/",
+        ]
+        for a in refused { XCTAssertFalse(YTAuth.isAllowedBridgeURL(URL(string: a)!), a) }
+    }
+
+    func testTheSignInSheetStaysOnWebPages() {
+        XCTAssertTrue(YTAuth.isAllowedLoginURL(URL(string: "https://accounts.google.com/signin")!))
+        XCTAssertTrue(YTAuth.isAllowedLoginURL(URL(string: "https://sso.example.com/login")!))
+        XCTAssertTrue(YTAuth.isAllowedLoginURL(URL(string: "about:blank")!))
+        for a in ["http://accounts.google.com/", "file:///tmp/x.html", "data:text/html,hi", "javascript:alert(1)", "someapp://open"] {
+            XCTAssertFalse(YTAuth.isAllowedLoginURL(URL(string: a)!), a)
+        }
+    }
+}
+
+/// The updater opens and downloads only GitHub's addresses.
+final class UpdaterSecurityTests: XCTestCase {
+    func testGitHubAddresses() {
+        for a in ["https://github.com/demir1283/Neva/releases/tag/v3.6.0",
+                  "https://github.com/demir1283/Neva/releases/download/v3.6.0/neva.dmg",
+                  "https://objects.githubusercontent.com/x", "https://release-assets.githubusercontent.com/x"] {
+            XCTAssertTrue(Updater.isTrustedGitHubURL(URL(string: a)!), a)
+        }
+        for a in ["http://github.com/demir1283/Neva", "file:///Applications/Neva.app", "https://github.com.evil.example/x",
+                  "https://evilgithubusercontent.com/x", "https://githubusercontent.com.evil.example/x", "someapp://github.com"] {
+            XCTAssertFalse(Updater.isTrustedGitHubURL(URL(string: a)!), a)
+        }
+    }
+
+    func testAnAssetOffGitHubIsIgnored() {
+        let release: [String: Any] = ["assets": [
+            ["name": "neva.dmg", "browser_download_url": "https://evil.example/neva.dmg"],
+        ]]
+        XCTAssertNil(Updater.dmgAsset(in: release))
+    }
+}
+
+/// The saved stream solver: a safe file name, and a check of what is read back.
+final class SigSolverSecurityTests: XCTestCase {
+    func testPlayerIds() {
+        XCTAssertTrue(SigSolver.isSafePlayerID("a1b2c3d4"))
+        XCTAssertTrue(SigSolver.isSafePlayerID("0123456789abcdef"))
+        for id in ["", "a1b2c3", "..", "../a1b2c3d4", "a1b2/c3d4", "-123456789", "a1b2c3d4e5f6a7b8c9", "a1b2c3dz"] {
+            XCTAssertFalse(SigSolver.isSafePlayerID(id), id)
+        }
+    }
+
+    func testAnIdFromAnotherAddressIsStableAndSafe() {
+        let url = URL(string: "https://www.youtube.com/s/other/base.js")!
+        XCTAssertEqual(SigSolver.playerID(url), SigSolver.playerID(url))
+        XCTAssertTrue(SigSolver.isSafePlayerID(SigSolver.playerID(url)))
+        XCTAssertEqual(SigSolver.playerID(URL(string: "https://www.youtube.com/s/player/a1b2c3d4/base.js")!), "a1b2c3d4")
+    }
+
+    func testAChangedSolverDoesNotMatch() {
+        let code = "var n = function (a) { return a; };"
+        let hex = SigSolver.digest(code)
+        XCTAssertTrue(SigSolver.solverDigestMatches(code, hex))
+        XCTAssertTrue(SigSolver.solverDigestMatches(code, hex.uppercased()))
+        XCTAssertFalse(SigSolver.solverDigestMatches(code + " ", hex))
+        XCTAssertFalse(SigSolver.solverDigestMatches(code, ""))
+    }
+}
+
+/// Addresses the app opens or writes into a playlist.
+final class LinkAndPlaylistSecurityTests: XCTestCase {
+    func testSetlistLinks() {
+        XCTAssertTrue(LyricsCenter.isSetlistLink(URL(string: "https://www.1001tracklists.com/tracklist/2abc/some-set.html")!))
+        for a in ["http://www.1001tracklists.com/tracklist/2abc/", "https://evil.example/tracklist/2abc/",
+                  "https://www.1001tracklists.com/dj/someone/", "someapp://www.1001tracklists.com/tracklist/x"] {
+            XCTAssertFalse(LyricsCenter.isSetlistLink(URL(string: a)!), a)
+        }
+    }
+
+    func testStreamAddressesForThePlaylist() {
+        XCTAssertTrue(DashToHLS.isPlaylistSafe(URL(string: "https://rr3---sn-abc.googlevideo.com/videoplayback?id=1&itag=140")!))
+        for a in ["http://rr3---sn-abc.googlevideo.com/videoplayback", "https://evil.example/videoplayback",
+                  "https://googlevideo.com.evil.example/videoplayback"] {
+            XCTAssertFalse(DashToHLS.isPlaylistSafe(URL(string: a)!), a)
+        }
+        // A line break or a quote never reaches the playlist (Foundation may refuse or
+        // encode such an address; either way it isn't written as it is).
+        for raw in ["https://rr3---sn-abc.googlevideo.com/videoplayback?x=\"y", "https://rr3---sn-abc.googlevideo.com/a\nb"] {
+            guard let u = URL(string: raw) else { continue }
+            let text = u.absoluteString
+            XCTAssertFalse(DashToHLS.isPlaylistSafe(u) && (text.contains("\"") || text.contains("\n")), raw)
+        }
+    }
+
+    func testOEmbedAddress() {
+        let url = YTMusic.oEmbedURL(videoId: "dQw4w9WgXcQ")
+        XCTAssertEqual(url?.host, "www.youtube.com")
+        let items = url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems } ?? []
+        XCTAssertEqual(items.first { $0.name == "url" }?.value, "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+        XCTAssertNil(YTMusic.oEmbedURL(videoId: "abc&x=1"))
+        XCTAssertNil(YTMusic.oEmbedURL(videoId: "dQw4w9WgXc"))
+        XCTAssertFalse(YTMusic.isVideoId("dQw4w9WgX/Q"))
+    }
+}

@@ -646,42 +646,50 @@
         }
         for (const k in n) { if (!SKIP.has(k)) walk(n[k]); }
       })(r);
-      // Nothing with times on YouTube: 1001Tracklists, then a list without times.
-      const fallback = async () => {
-        const tl = await tracklistFrom1001(videoId, why).catch((e) => { why.push(`1001TL: ${e.message}`); return null; });
-        // 1001Tracklists' list (checked by its community) before a list without times here.
-        if (tl) return { ...tl, why: why.join(', ') };
-        if (untimed) { why.push('zamansız liste'); return { ...untimed, why: why.join(', ') }; }
-        return { entries: [], source: null, why: why.join(', ') };
-      };
-      if (!token) {
-        why.push('yorum yok');
-        return fallback();
-      }
+      // In this order, a list with times first wherever it is:
+      //   1. a list with times in the comments (the first few pages, top comments first);
+      //   2. 1001Tracklists' list, if it has times;
+      //   3. more pages of comments, for a list with times;
+      //   4. a list without times: 1001Tracklists' (checked by its community), then one
+      //      from the description or the comments.
       let best = { entries: [], source: null };
       let read = 0;
       let pages = 0;
-      while (token && pages < 4) {
-        let c;
-        try { c = await webApi('next', { continuation: token }); } catch (e) { why.push(`yorum hatası: ${e.message}`); break; }
-        pages += 1;
-        const found = commentsOf(c);
-        read += found.length;
-        for (const cm of found) {
-          const list = parseTracklist(cm.text, duration);
-          if (list.length > best.entries.length) best = { entries: list, source: `comment:${cm.author}` };
-          if (!untimed) {
-            const plain = parseUntimedList(cm.text);
-            if (plain.length) untimed = { entries: plain, source: `comment:${cm.author}` };
+      const scan = async (upTo) => {
+        while (token && pages < upTo && !best.entries.length) {
+          let c;
+          try { c = await webApi('next', { continuation: token }); } catch (e) { why.push(`yorum hatası: ${e.message}`); token = null; break; }
+          pages += 1;
+          const found = commentsOf(c);
+          read += found.length;
+          for (const cm of found) {
+            const list = parseTracklist(cm.text, duration);
+            if (list.length > best.entries.length) best = { entries: list, source: `comment:${cm.author}` };
+            if (!untimed) {
+              const plain = parseUntimedList(cm.text);
+              if (plain.length) untimed = { entries: plain, source: `comment:${cm.author}` };
+            }
           }
+          const next = commentsNextToken(c);
+          token = next && next !== token ? next : null;
         }
-        if (best.entries.length >= 3) break;
-        const next = commentsNextToken(c);
-        token = next && next !== token ? next : null;
+      };
+      const done = (result) => {
+        why.push(token || pages ? `${pages} sayfada ${read} yorum` : 'yorum yok');
+        return { ...result, why: why.join(', ') };
+      };
+      await scan(4);
+      if (best.entries.length) return done(best);
+      const tl = await tracklistFrom1001(videoId, why).catch((e) => { why.push(`1001TL: ${e.message}`); return null; });
+      if (tl && tl.entries.some((e) => e.t >= 0)) return done(tl);
+      if (token) {
+        why.push(tl ? '1001TL zamansız, yorumlara devam' : 'yorumlara devam');
+        await scan(10);
+        if (best.entries.length) return done(best);
       }
-      why.push(`${pages} sayfada ${read} yorum`);
-      if (!best.entries.length) return fallback();
-      return { ...best, why: why.join(', ') };
+      if (tl) return done(tl);
+      if (untimed) { why.push('zamansız liste'); return done(untimed); }
+      return done({ entries: [], source: null });
     },
 
     // Albums a list's page left out (its music videos'), from its play queue.

@@ -674,6 +674,24 @@ test("a 1001Tracklists page's times come from its own cue list, rows it leaves o
   assert.deepEqual(r.map((e) => e.t), [0, -1, 1172]);
 });
 
+test("a 1001Tracklists page's times reach its rows through the song block inside each row", async () => {
+  // As the site writes it now (December 2026): the row is named by the song's id in its
+  // database and its number; the cue list names the song block inside the row.
+  const bridge = loadBridge({}, loggedIn);
+  const row = (n, db, name, extra = '') => `<div id="tlp_${db}" class="tlpTog bItm tlpItem trRow${n + 1}${extra}" data-trno="${n}" data-id="${db}">`
+    + `<div class="cue noWrap action mt5" onclick="toggleCue(event);">x</div>`
+    + `<input id="tlp${db}_cue_seconds" type="hidden" value="0" form=frmEditTracklist>`
+    + `<div class="bCont tl"><div id="tlp${n}_content" class="fontL" itemprop="tracks"><meta itemprop="name" content="${name}"></div></div></div>`;
+  const cue = (sec, ...ns) => `cueValuesEntry = {}; cueValuesEntry.seconds = ${sec}; cueValuesEntry.number = '${ns[0] + 1}'; `
+    + `cueValuesEntry.idPlayer = 'abc'; cueValuesEntry.ids = []; `
+    + ns.map((n, i) => `cueValuesEntry.ids[${i}] = 'tlp${n}_content'; `).join('') + 'cueValueData.push(cueValuesEntry);';
+  const html = row(0, 12852446, 'A - Intro') + row(1, 12852447, 'B - Ice Veins') + row(2, 12852448, 'C - Payback')
+    + row(3, 12854272, 'D - Acappella', ' con') + row(4, 12852449, 'E - ID')
+    + `<script>var cueValueData = []; ${cue(12, 0)} ${cue(260, 1)} ${cue(2342, 2, 3)}</script>`;
+  const r = JSON.parse(await bridge.call('parseTlPage', JSON.stringify({ html })));
+  assert.deepEqual(r.map((e) => [e.t, e.title]), [[12, 'A - Intro'], [260, 'B - Ice Veins'], [2342, 'C - Payback'], [-1, 'E - ID']]);
+});
+
 test('a 1001Tracklists list with few times is shown numbered, in its order', async () => {
   const page = tlRow('tlpTog', 'One - A', 0, '') + tlRow('tlpTog', 'Two - B', 0, '') + tlRow('tlpTog', 'Three - C', 1172, '19:32')
     + tlRow('tlpTog', 'Four - D', 0, '');
@@ -685,6 +703,40 @@ test('a 1001Tracklists list with few times is shown numbered, in its order', asy
   assert.equal(r.source, '1001tracklists');
   assert.deepEqual(r.entries.map((e) => e.t), [-1, -1, -1, -1]);
   assert.deepEqual(r.entries.map((e) => e.title), ['One - A', 'Two - B', 'Three - C', 'Four - D']);
+});
+
+test('a list with times further down the comments comes before 1001Tracklists\' list without times', async () => {
+  const untimedPage = tlRow('tlpTog', 'One - A', 0, '') + tlRow('tlpTog', 'Two - B', 0, '') + tlRow('tlpTog', 'Three - C', 0, '');
+  const more = (token) => ({ continuationItemRenderer: { continuationEndpoint: { continuationCommand: { token } } } });
+  const commentsPage = (k, text) => JSON.stringify({
+    onResponseReceivedEndpoints: [{ appendContinuationItemsAction: { continuationItems: [{ commentThreadRenderer: {} }, more(`c${k + 1}`)] } }],
+    frameworkUpdates: { entityBatchUpdate: { mutations: [
+      { payload: { commentEntityPayload: { properties: { content: { content: text } }, author: { displayName: `@fan${k}` } } } },
+    ] } },
+  });
+  const { bridge, asked } = loadWithHttp([
+    [(u) => u.includes('search/result.php'), () => [200, '<div class="bItm "><a href="/tracklist/2abc/x.html">X</a></div>']],
+    [(u) => u.includes('/tracklist/2abc/'), () => [200, untimedPage]],
+    [(u, b) => u.includes('/next') && b.includes('"videoId"'), () => [200, JSON.stringify({
+      contents: { itemSectionRenderer: { sectionIdentifier: 'comment-item-section', contents: [more('c1')] } } })]],
+  ]);
+  // Comment pages by their token: the sixth holds the list with times.
+  globalThis.__nativeHttp = ((inner) => (url, method, headers, body, auth, ok, fail) => {
+    const m = String(body).match(/"continuation":"c(\d+)"/);
+    if (url.includes('/next') && m) {
+      const k = Number(m[1]);
+      asked.push({ url, body, auth });
+      ok(200, commentsPage(k, k === 6 ? '0:00 A - One\n4:00 B - Two\n8:00 C - Three' : 'what a set'));
+      return;
+    }
+    inner(url, method, headers, body, auth, ok, fail);
+  })(globalThis.__nativeHttp);
+  const r = JSON.parse(await bridge.call('tracklist', JSON.stringify({ videoId: 'eeeeeeeeeee', duration: 3600 })));
+  assert.equal(r.source, 'comment:@fan6');
+  assert.deepEqual(r.entries.map((e) => e.t), [0, 240, 480]);
+  assert.match(r.why, /1001TL zamansız, yorumlara devam/);
+  // 1001Tracklists was asked once, after the first four pages.
+  assert.equal(asked.filter((a) => a.url.includes('search/result.php')).length, 1);
 });
 
 test("who delivered a song to YouTube is read from its description", async () => {

@@ -90,8 +90,11 @@
       .filter((m) => /\b(?:tlpItem|bItmH)\b/.test(m[1]))
       .map((m) => ({ at: m.index, cls: m[1], id: (m[0].match(/\bid="([^"]+)"/) || [])[1] || '' }));
     // The times the page's own player uses: a script block listing, for each row that has
-    // one, its seconds and the row's id ("cueValuesEntry.seconds = 1172; … ids[0] =
-    // 'tlp6_content'"). Rows it leaves out have no time yet.
+    // one, its seconds and the id of the row's content ("cueValuesEntry.seconds = 1172; …
+    // ids[0] = 'tlp6_content'"). Rows it leaves out have no time yet. The id is that of the
+    // song's block inside the row (<div id="tlp6_content" itemprop="tracks">), which the
+    // row itself (<div id="tlp_12852452" … data-trno="6">) only names by its number; older
+    // pages gave the row that id.
     const cues = new Map();
     for (const m of src.matchAll(/cueValuesEntry\.seconds\s*=\s*([\d.]+)\s*;([\s\S]*?)cueValueData\.push/g)) {
       for (const id of m[2].matchAll(/ids\[\d+\]\s*=\s*'([^']+)'/g)) cues.set(id[1], Math.round(Number(m[1])));
@@ -109,7 +112,11 @@
       if (!title) continue;
       let t = -1;
       if (cues.size) {
-        if (cues.has(starts[i].id)) t = cues.get(starts[i].id);
+        const trno = (src.slice(at, at + 600).match(/^<div\b[^>]*\bdata-trno="(\d+)"/) || [])[1];
+        const keys = [starts[i].id, trno != null ? `tlp${trno}_content` : null,
+          ...[...row.matchAll(/\bid="(tlp\d+_content)"/g)].map((m) => m[1])];
+        const key = keys.find((k) => k && cues.has(k));
+        if (key) t = cues.get(key);
       } else {
         // No script block: the row's own hidden field, unless its visible cue box is empty
         // (nobody has said where this song starts).

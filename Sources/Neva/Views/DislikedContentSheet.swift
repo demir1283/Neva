@@ -135,12 +135,8 @@ struct DislikedContentSheet: View {
         switch HiddenKind.of(key) {
         case .song:
             // YouTube's public oEmbed answer: the video's title and channel.
-            guard let url = URL(string: "https://www.youtube.com/oembed?format=json&url=https://www.youtube.com/watch?v=\(key)"),
-                  let (data, response) = try? await URLSession.shared.data(from: url),
-                  (response as? HTTPURLResponse)?.statusCode == 200,
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let title = json["title"] as? String else { return nil }
-            return AppModel.HiddenInfo(title: title, subtitle: json["author_name"] as? String ?? "",
+            guard let info = await engine.oEmbedInfo(videoId: key) else { return nil }
+            return AppModel.HiddenInfo(title: info.title, subtitle: info.author,
                                        thumbnail: "https://i.ytimg.com/vi/\(key)/hqdefault.jpg", date: .distantPast)
         case .album, .artist, .playlist:
             let id = ["PL", "RD", "OLAK"].contains(where: { key.hasPrefix($0) }) ? "VL" + key : key

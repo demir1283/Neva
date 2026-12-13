@@ -54,7 +54,10 @@ struct UpdateAction: View {
             } else {
                 // Built from a folder that is gone, or a release without a valid signature
                 // (Updater.canUpdateHere): the release page instead.
-                pill(M.t("GitHub'da Aç", "Open on GitHub")) { NSWorkspace.shared.open(release.url) }
+                pill(M.t("GitHub'da Aç", "Open on GitHub")) {
+                    // A web page only (Updater checked it is GitHub's).
+                    if release.url.scheme?.lowercased() == "https" { NSWorkspace.shared.open(release.url) }
+                }
             }
         case .updating(let progress):
             progressRow(M.t("İndiriliyor… %\(Int(progress * 100))", "Downloading… \(Int(progress * 100))%"), progress)
