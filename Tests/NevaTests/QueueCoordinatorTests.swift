@@ -68,6 +68,12 @@ final class QueueCoordinatorTests: XCTestCase {
         return WatchQueue(items: items, current: 0, continuation: next)
     }
 
+    private func item(_ title: String, videoId: String) -> MediaItem {
+        MediaItem(uid: videoId, kind: .song, title: title, subtitle: "", thumbnail: nil, videoId: videoId,
+                  browseId: nil, params: nil, playlistId: nil, artists: [], album: nil, duration: nil,
+                  explicit: false, play: nil, wide: false, color: nil)
+    }
+
     @MainActor
     func testHistoryThresholdRewindAndCancellation() async {
         let source = Source()
@@ -405,7 +411,7 @@ final class QueueCoordinatorTests: XCTestCase {
     @MainActor
     func testInstallPrefersSeedMatchOverWrongQueueCurrent() {
         let queues = Source().coordinator()
-        let direct = MediaItem(id: "s3", title: "Track 3", subtitle: "", kind: .song, videoId: "track3")
+        let direct = item("Track 3", videoId: "track3")
         queues.install(WatchQueue(items: page(["track1", "track2", "track3"]).items, current: 0, continuation: nil), seed: direct)
         XCTAssertEqual(queues.store.index, 2)
         XCTAssertEqual(queues.store.items[queues.store.index].videoId, "track3")
@@ -415,7 +421,7 @@ final class QueueCoordinatorTests: XCTestCase {
                                  alt: [QueueEntry(index: 2, title: "Video", subtitle: "Artist", duration: "3:11",
                                                   thumbnail: nil, selected: false, videoId: "video3")])
         let rows = [page(["track1"]).items[0], page(["track2"]).items[0], altItem]
-        let videoSeed = MediaItem(id: "v3", title: "Video", subtitle: "", kind: .song, videoId: "video3")
+        let videoSeed = item("Video", videoId: "video3")
         queues.install(WatchQueue(items: rows, current: 0, continuation: nil), seed: videoSeed)
         XCTAssertEqual(queues.store.index, 2)
         XCTAssertEqual(queues.store.items[queues.store.index].videoId, "audio3")
