@@ -1,62 +1,62 @@
 import Foundation
 import Observation
 
-/// What the account's own stream needs from the engine: the data script and the player
-/// script's details (found at start-up); the anonymous route needs the visitor id.
-struct StreamRoute {
-    let bridge: (any BridgeTransport)?
-    let playerJS: URL?
-    let sts: Int?
-    let visitorData: String?
-}
-
-/// What playback needs from the engine.
-@MainActor
-protocol PlaybackSource: CommandSource {
-    var loggedIn: Bool { get }
-    var streamRoute: StreamRoute { get }
-}
-
-/// Playing: the current song and where it is, the play queue (QueueStore), starting songs
-/// (their streams, the player's callbacks, the next song made ready), the transport, the
-/// last session at launch, ratings and the songs kept out of queues, and macOS's Now
-/// Playing.
-///
-/// Observed on its own: YTMusic keeps one and forwards `track`, `isPlaying`, `position`,
-/// `queue` and the rest under the same names, so the views follow this controller's
-/// changes. It reaches the engine through `PlaybackSource`; the listening reports and the
-/// sound settings are their own parts (ListenTracker, AudioSettings).
+/// Coordinates playback requests, the queue and the UI. PlaybackState owns
+/// the observable clock and PlaybackEvents receives the player's callbacks.
 @MainActor @Observable
 final class PlaybackController {
-    // Player
-    private(set) var track: TrackInfo?
-    private(set) var isPlaying = false
-    private(set) var isLoading = false
-    /// Kept for the views; audio-only playback never has video frames.
-    private(set) var hasVideo = false
+    private let state = PlaybackState()
+    private let metrics = EngineLog.enabled ? PlaybackMetrics() : nil
+    private let events: PlaybackEvents
+    private var audio: AudioPlayer? { events.audio }
+
+    var track: TrackInfo? { state.track }
+    func isCurrentTrack(_ videoID: String?) -> Bool { state.isCurrent(videoID) }
+    var isPlaying: Bool { state.isPlaying }
+    var isLoading: Bool { state.isLoading }
+    var hasVideo: Bool { false }
+    var repeatMode: RepeatMode { state.repeatMode }
+    var position: Double { state.position }
+    var positionDate: Date { state.positionDate }
+    var streamInfo: String { state.streamInfo }
     private(set) var likeStatus: LikeStatus = .indifferent
-    private(set) var repeatMode: RepeatMode = .off
-    private(set) var position: Double = 0
-    private(set) var positionDate = Date()
-    private(set) var queue: [QueueEntry] = []
+    private(set) var queue = QueuePanelRows()
     /// Artist / album links for a track (from the API), with the track they are for: one
     /// observed value, so whatever reads them is told when they come for the playing track.
     private(set) var trackMeta: TrackMetaState?
 
-    // Queue
-    /// The play queue and its rules (QueueStore). Not observed, as before: the views read
-    /// `queue` and `hasUpcoming`, which `publishQueue` sets from it.
-    @ObservationIgnored private var queueStore = QueueStore()
-    @ObservationIgnored private var loadingMore = false
-    @ObservationIgnored private var playToken = 0
-    @ObservationIgnored private var resolving = false
-    @ObservationIgnored private var streams: [String: ResolvedStream] = [:]
-    @ObservationIgnored private var retriedVideo: String?
-    @ObservationIgnored private var currentSource = ""
-    @ObservationIgnored private var failuresInARow = 0
-    /// Set when the last session was restored at launch: where to continue on Play.
-    @ObservationIgnored private var resumeAt: Double?
-    @ObservationIgnored private var lastSessionSave = Date.distantPast
+    private let queues: QueueCoordinator
+    @ObservationIgnored private var accountEpoch = 0
+
+    func resetAccount() {
+        saveSession()
+        sessions.activate(.pending)
+        accountEpoch += 1
+        metrics?.reset()
+        queues.resetAccount()
+        invalidatePlayback()
+        audioSettings.cancelSleep()
+        audio?.stop()
+        listenTracker.resetAccount(track: track)
+        streams.resetAccount()
+        events.recovery.reset()
+        state.resetAccount()
+        trackMeta = nil
+        likeStatus = .indifferent
+        publishQueue()
+        pushNowPlaying()
+    }
+    // Distinguishes consecutive plays even when the video ID is identical.
+    private(set) var playToken = 0
+    @ObservationIgnored private var streamTask: Task<Void, Never>?
+
+    private func invalidatePlayback() {
+        playToken += 1
+        streamTask?.cancel()
+        streamTask = nil
+    }
+    private let streams: StreamStore
+    @ObservationIgnored private let sessions = PlaybackSessionStore()
 
     /// Artists of the current track, as links.
     var currentArtists: [ArtistRef] {
@@ -72,65 +72,52 @@ final class PlaybackController {
         return m.meta?.album?.id
     }
 
-    @ObservationIgnored private var audio: AudioPlayer?
     @ObservationIgnored private let nowPlaying: NowPlayingBridge
-    /// What is being played and how, e.g. "AAC 256 kbps (Premium)" (Oynatma menüsü).
-    private(set) var streamInfo = ""
-    /// Videos whose signed stream failed in AVPlayer: use the anonymous route for them.
-    @ObservationIgnored private var unsignedOnly: Set<String> = []
-    /// Videos whose playlist (`DashToHLS`) failed in AVPlayer: play their file as it is.
-    @ObservationIgnored private var directOnly: Set<String> = []
-    /// Whether the playing song was given to AVPlayer as such a playlist.
-    @ObservationIgnored private var currentViaPlaylist = false
-    @ObservationIgnored private var playGuard = Date.distantPast
-    @ObservationIgnored private var seekGuard = Date.distantPast
     @ObservationIgnored private var lastNowPlayingPush = Date.distantPast
 
-    @ObservationIgnored weak var source: (any PlaybackSource)?
+    @ObservationIgnored private let source: any PlaybackSource
+    private let ratings: RatingStore
     @ObservationIgnored private let listenTracker: ListenTracker
     @ObservationIgnored private let audioSettings: AudioSettings
 
-    private var loggedIn: Bool { source?.loggedIn ?? false }
+    private var loggedIn: Bool { source.loggedIn }
 
     private func call<T: Decodable>(_ name: String, _ args: [String: Any] = [:], as type: T.Type = T.self) async throws -> T {
-        guard let source else { throw EngineError.notReady }
         return try await source.call(name, args, as: type)
     }
 
-    init(listenTracker: ListenTracker, audioSettings: AudioSettings) {
+    init(source: any PlaybackSource, ratings: RatingStore, listenTracker: ListenTracker, audioSettings: AudioSettings) {
+        self.source = source
+        streams = StreamStore(source: source)
+        queues = QueueCoordinator(source: source, ratings: ratings)
+        self.ratings = ratings
         self.listenTracker = listenTracker
         self.audioSettings = audioSettings
+        events = PlaybackEvents(state: state, queues: queues, streams: streams,
+                                audioSettings: audioSettings, listenTracker: listenTracker)
         nowPlaying = NowPlayingBridge()
+        events.host = self
+        queues.host = self
         nowPlaying.snapshot = { [weak self] in
             guard let self else { return nil }
             return NowPlayingState(track: self.track, playing: self.isPlaying,
-                                   loading: self.isLoading || self.resolving,
+                                   loading: self.isLoading || self.state.resolving,
                                    position: self.position(at: Date()),
-                                   queueIndex: self.queueStore.index, queueCount: self.queueStore.items.count)
+                                   queueIndex: self.queues.store.index, queueCount: self.queues.store.items.count)
         }
         nowPlaying.activate()
     }
 
     // MARK: - Last session (shown, paused, at launch)
 
-    /// Only the current song and where it was (a few hundred bytes); the queue is rebuilt.
-    private struct SavedSession: Codable {
-        var items: [QueueEntry]
-        var index: Int
-        var position: Double
-        var continuation: String?
-        /// When it was saved (absent in sessions saved before 3.2.1).
-        var savedAt: Date? = nil
-    }
-
-    private static let sessionKey = "lastSong"
+    func activateSession(_ scope: AccountScope) { sessions.activate(scope) }
+    func claimLegacySession(_ scope: AccountScope) { sessions.claimLegacy(scope) }
 
     private func saveSession() {
-        guard queueStore.items.indices.contains(queueStore.index) else { return }
-        lastSessionSave = Date()
-        let s = SavedSession(items: [queueStore.items[queueStore.index]], index: 0,
-                             position: resumeAt ?? position(at: Date()), continuation: nil, savedAt: Date())
-        if let d = try? JSONEncoder().encode(s) { UserDefaults.standard.set(d, forKey: Self.sessionKey) }
+        guard !state.resolving, let track, queues.store.items.indices.contains(queues.store.index) else { return }
+        let song = queues.store.items[queues.store.index]
+        guard song.videoId == track.videoId else { return }
+        sessions.save(song, position: state.resumeAt ?? position(at: Date()))
     }
 
     /// Called when the app quits.
@@ -138,133 +125,55 @@ final class PlaybackController {
 
     /// The app is quitting: note the play in progress, save where it was.
     func prepareToQuit() {
+        invalidatePlayback()
+        metrics?.cancel()
         listenTracker.end(.stop, track: track)
         saveSession()
     }
 
-    /// Puts the last played song in the player bar and side panel, paused: the one this app
-    /// played last, where it was left, with its queue. The account's YouTube Music history
-    /// takes its place only when it is plainly newer — something played today (on another
-    /// device) while this app last played on an earlier day. The history alone used to
-    /// decide, and since its top often lags behind (a play reaches it late, or not at all),
-    /// the same old song kept coming back.
+    /// Rebuild the selected song's queue and show it paused at launch.
     func restoreLastSession() async {
-        guard track == nil else { return }
-        let saved = UserDefaults.standard.data(forKey: Self.sessionKey)
-            .flatMap { try? JSONDecoder().decode(SavedSession.self, from: $0) }
-        var latest: MediaItem?
-        var latestToday = false
-        if loggedIn, let page = try? await call("browse", ["browseId": "FEmusic_history"], as: BrowsePage.self) {
-            if let section = page.sections.first(where: { $0.items.contains(where: \.isTrack) }) {
-                latest = section.items.first { $0.isTrack }
-                latestToday = ["bugün", "today"].contains(section.title.lowercased(with: Locale(identifier: "tr_TR")))
-            }
+        let epoch = accountEpoch
+        let token = playToken
+        func stillIdle() -> Bool {
+            !Task.isCancelled && epoch == accountEpoch && token == playToken && track == nil && !state.resolving
         }
-        guard track == nil else { return }   // something was started meanwhile
-
-        let savedSong = saved.flatMap { s in s.items.indices.contains(s.index) ? s.items[s.index] : nil }
-        let historyIsNewer: Bool = {
-            guard let latest, latest.videoId != savedSong?.videoId else { return false }
-            guard savedSong != nil else { return true }
-            guard latestToday, let at = saved?.savedAt else { return false }
-            return at < Calendar.current.startOfDay(for: Date())
-        }()
-        if let latest, savedSong != nil, latest.videoId != savedSong?.videoId {
-            EngineLog.write("Son oturum: bu Mac'te \(savedSong?.title ?? "?"), geçmişte \(latest.title)\(latestToday ? " (bugün)" : "")"
-                            + " → \(historyIsNewer ? "geçmiş" : "bu Mac")")
+        guard stillIdle() else { return }
+        let saved = sessions.load()
+        var history: BrowsePage?
+        if loggedIn {
+            history = try? await call("browse", ["browseId": "FEmusic_history"], as: BrowsePage.self)
         }
+        guard stillIdle() else { return }
+        guard let selection = sessions.select(saved: saved, history: history) else { return }
 
-        if let s = saved, s.items.indices.contains(s.index), !historyIsNewer {
-            let e = s.items[s.index]
-            // Rebuild the queue for that song (its list/radio), keep the saved position. If
-            // the saved list no longer contains the song, fall back to the song's radio.
-            var rebuilt: WatchQueue?
-            if let vid = e.videoId {
-                if let ep = e.endpoint,
-                   let q = try? await call("watchQueue", ["endpoint": ep, "context": ""], as: WatchQueue.self),
-                   q.items.contains(where: { $0.videoId == vid }) {
-                    rebuilt = q
-                } else {
-                    rebuilt = try? await call("watchQueue", ["endpoint": Self.watchJSON(vid), "context": ""], as: WatchQueue.self)
-                }
-            }
-            if let vid = e.videoId, let q = rebuilt, !q.items.isEmpty, track == nil {
-                let (list, current) = arranged(q, keep: q.items.firstIndex { $0.videoId == vid })
-                queueStore.items = list
-                queueStore.continuation = q.continuation
-                queueStore.index = list.firstIndex { $0.videoId == vid } ?? min(max(0, current), list.count - 1)
-            } else {
-                guard track == nil else { return }
-                queueStore.items = [e]
-                queueStore.index = 0
-                queueStore.continuation = nil
-                queueStore.isRadio = false
-            }
-            showRestored(position: s.position)
-            EngineLog.write("Son oturum geri yüklendi: \(s.items[s.index].title)")
-        } else if let latest, let vid = latest.videoId {
-            let ep = latest.play ?? Self.watchJSON(vid)
-            guard let q = try? await call("watchQueue", ["endpoint": ep, "context": ""], as: WatchQueue.self),
-                  !q.items.isEmpty, track == nil else { return }
-            let (list, current) = arranged(q, keep: min(max(0, q.current), q.items.count - 1))
-            queueStore.items = list
-            queueStore.continuation = q.continuation
-            queueStore.index = min(max(0, current), list.count - 1)
+        switch selection {
+        case .local(let point):
+            let e = point.song
+            let rebuilt = await queues.rebuild(for: e)
+            guard stillIdle() else { return }
+            queues.restore(e, from: rebuilt)
+            showRestored(position: point.position)
+            EngineLog.write("Son oturum geri yüklendi: \(e.title)")
+        case .history(let latest):
+            guard let q = await queues.historyQueue(for: latest), stillIdle() else { return }
+            queues.install(q)
             showRestored(position: 0)
             EngineLog.write("Geçmişten son şarkı: \(latest.title)")
         }
     }
 
     private func showRestored(position p: Double) {
-        let e = queueStore.items[queueStore.index]
+        let e = queues.store.items[queues.store.index]
         let (info, links) = trackInfo(for: e)
-        track = info
-        let start = info.duration > 0 && p >= info.duration - 2 ? 0 : max(0, p)
-        position = start
-        positionDate = Date()
-        resumeAt = start
-        isPlaying = false
-        isLoading = false
-        likeStatus = resolvedLike(e.like, info)
-        streamInfo = ""
+        state.restore(info, at: p)
+        likeStatus = ratings.resolvedLike(e.like, info)
         publishQueue()
         pushNowPlaying()
         if links.isEmpty, let vid = e.videoId { loadTrackMeta(vid) }
         // If the queue couldn't be rebuilt (e.g. the network wasn't up yet at launch),
         // "Sıradaki" would stay empty: fill it with the song's radio, retrying a few times.
-        Task { await ensureUpcoming() }
-    }
-
-    /// When nothing follows the current song — the list ran out, or a song near its end was
-    /// picked from "Sıradaki" — the list's next page comes first; when there is none (or it
-    /// brings nothing new), the song's radio follows, as YouTube Music does. Retries with a
-    /// growing pause, since right after launch the connection may still be coming up.
-    private func ensureUpcoming() async {
-        guard !queueStore.upNextCleared else { return }
-        if queueStore.continuation != nil, queueStore.items.indices.contains(queueStore.index), queueStore.index == queueStore.items.count - 1 {
-            await loadMoreQueue()
-        }
-        for attempt in 0..<4 {
-            // "Tümünü tekrarla" starts the list over instead.
-            guard repeatMode != .all, queueStore.items.indices.contains(queueStore.index), queueStore.index == queueStore.items.count - 1,
-                  let vid = queueStore.items[queueStore.index].videoId else { return }
-            if attempt > 0 { try? await Task.sleep(nanoseconds: UInt64(attempt) * 2_000_000_000) }
-            guard let q = try? await call("watchQueue", ["endpoint": Self.watchJSON(vid), "context": ""],
-                                          as: WatchQueue.self) else { continue }
-            // Still the same song, still at the end of the queue?
-            guard queueStore.items.indices.contains(queueStore.index), queueStore.items[queueStore.index].videoId == vid,
-                  queueStore.index == queueStore.items.count - 1 else { return }
-            let known = Set(queueStore.items.compactMap(\.videoId))
-            let fresh = q.items.filter { e in e.videoId.map { !known.contains($0) } ?? false }
-            let upcoming = filtered(fresh, keep: nil).0
-            guard !upcoming.isEmpty else { return }
-            queueStore.isRadio = true
-            appendUpcoming(upcoming)
-            queueStore.continuation = q.continuation
-            publishQueue()
-            EngineLog.write("Sıra tamamlandı: \(upcoming.count) şarkı eklendi (\(vid))")
-            return
-        }
+        queues.fillRestoredQueue()
     }
 
     private func trackInfo(for e: QueueEntry) -> (TrackInfo, [BylineLink]) {
@@ -278,161 +187,98 @@ final class PlaybackController {
         return (info, links)
     }
 
-    /// Smoothly interpolated playback position for the progress bar.
-    func position(at date: Date) -> Double {
-        guard isPlaying, !isLoading else { return position }
-        let p = position + date.timeIntervalSince(positionDate)
-        if let d = track?.duration, d > 0 { return min(p, d) }
-        return p
-    }
+    func position(at date: Date) -> Double { state.position(at: date) }
 
     // MARK: - Starting playback
 
     /// `seed`: the card that was clicked. YouTube Music describes a regular YouTube upload
     /// in its own words (another title, often one artist); the song that starts keeps the
     /// title and artists the card showed, so the player and the card agree.
-    func play(endpoint: String, context: String? = nil, seed: MediaItem? = nil) {
-        isLoading = true
-        failuresInARow = 0
-        playToken += 1
+    func play(endpoint: String, context: String? = nil, seed: MediaItem? = nil, shuffle: Bool = false,
+              selectedAt: ContinuousClock.Instant? = nil) {
+        let attempt = metrics?.begin(.selection, at: selectedAt ?? .now)
+        attempt?.mark(.endpoint)
+        queues.beginLoading()
+        state.beginLoading()
+        events.recovery.reset()
+        invalidatePlayback()
         let token = playToken
-        resolving = true
-        queueStore.upNextCleared = false
         audio?.pause()
         Task {
+            guard token == playToken else { return }
             do {
-                let q: WatchQueue = try await call("watchQueue", ["endpoint": endpoint, "context": context ?? ""])
+                let q = try await queues.load(endpoint: endpoint, context: context)
                 guard token == playToken else { return }
-                guard !q.items.isEmpty else { throw StreamError.noFormat }
-                var (list, current) = arranged(q, keep: min(max(0, q.current), q.items.count - 1))
-                if let seed, let vid = seed.videoId, list.indices.contains(current), list[current].videoId == vid {
-                    if !seed.title.isEmpty { list[current].title = seed.title }
-                    if !seed.artists.isEmpty { list[current].artists = seed.artists }
-                }
-                queueStore.items = list
-                queueStore.continuation = q.continuation
-                retriedVideo = nil
-                startTrack(current)
+                queues.install(q, seed: seed, shuffle: shuffle)
+                attempt?.mark(.queue)
+                startTrack(queues.store.index, attempt: attempt)
             } catch {
                 guard token == playToken else { return }
-                resolving = false
-                isLoading = false
-                streamInfo = M.t("Çalınamadı: \(error.localizedDescription)", "Couldn't play: \(error.localizedDescription)")
+                attempt?.finish(.failed)
+                state.failed(error.localizedDescription, loadingQueue: true)
             }
         }
     }
 
-    /// When the current song was asked for; cleared once its sound starts (diagnostic log).
-    @ObservationIgnored private var playRequestedAt: Date?
-
-    private func ensureAudio() -> AudioPlayer {
-        if let audio { return audio }
-        let a = AudioPlayer()
-        audioSettings.attach(a)
-        // Plays to the output chosen in the player bar (or the system one) and follows it.
-        let outputs = AudioOutputs.shared
-        outputs.start()
-        a.outputDeviceUID = outputs.activeUID
-        outputs.onChange = { [weak a] uid in a?.outputDeviceUID = uid }
-        a.onTime = { [weak self] t in self?.audioTime(t) }
-        a.onState = { [weak self] playing, buffering in self?.audioState(playing: playing, buffering: buffering) }
-        a.onEnded = { [weak self] in self?.audioEnded() }
-        a.onFailed = { [weak self] message in self?.audioFailed(message) }
-        a.onCrossfade = { [weak self] in self?.crossfadeToNext() }
-        audio = a
-        return a
+    func stream(for videoId: String) async throws -> ResolvedStream {
+        try await stream(for: videoId, attempt: nil)
     }
 
-    private func stream(for videoId: String) async throws -> ResolvedStream {
-        if let s = streams[videoId], s.expires > Date() { return s }
-        var errors: [String] = []
-        var result: ResolvedStream?
-        // 1) The account's own stream, exactly what YouTube Music's player would play.
-        let route = source?.streamRoute
-        if loggedIn, let bridge = route?.bridge, !unsignedOnly.contains(videoId) {
-            do {
-                result = try await StreamResolver.resolveSigned(videoId: videoId, bridge: bridge,
-                                                                playerJS: route?.playerJS, sts: route?.sts)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                errors.append(M.t("hesap akışı: \(error.localizedDescription)", "account stream: \(error.localizedDescription)"))
-                EngineLog.write("Akış (hesap) \(videoId): \(error.localizedDescription)")
-            }
+    private func stream(for videoId: String, attempt: PlaybackMetrics.Attempt?) async throws -> ResolvedStream {
+        try await streams.resolve(videoId, attempt: attempt) {
+            (track?.videoId, queues.nextID)
         }
-        // 2) Anonymous app clients (128 kbps).
-        if result == nil {
-            do {
-                result = try await StreamResolver.resolve(videoId: videoId, visitorData: route?.visitorData)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                errors.append(M.t("uygulama akışı: \(error.localizedDescription)", "app stream: \(error.localizedDescription)"))
-                EngineLog.write("Akış (uygulama) \(videoId): \(error.localizedDescription)")
-            }
-        }
-        guard var s = result else { throw StreamError.unplayable(errors.joined(separator: "; ")) }
-        EngineLog.write("Akış \(videoId): \(s.label) [\(s.source)]")
-        if !directOnly.contains(videoId) {
-            s.playlist = await DashToHLS.shared.playlist(for: s, key: videoId)
-        }
-        // Only the current and the next track's address are kept.
-        let keep: Set<String> = [track?.videoId, queueStore.items.indices.contains(queueStore.index + 1) ? queueStore.items[queueStore.index + 1].videoId : nil]
-            .compactMap { $0 }.reduce(into: Set<String>()) { $0.insert($1) }
-        streams = streams.filter { keep.contains($0.key) }
-        streams[videoId] = s
-        return s
-    }
-
-    private static func watchJSON(_ videoId: String) -> String {
-        "{\"watchEndpoint\":{\"videoId\":\"\(videoId)\"}}"
     }
 
     /// `crossfade` > 0: the song before keeps playing and fades out under this one (see
     /// crossfadeToNext); it counts as heard to the end.
-    private func startTrack(_ index: Int, startAt: Double = 0, crossfade: Double = 0) {
-        guard queueStore.items.indices.contains(index) else { return }
-        listenTracker.end(crossfade > 0 ? .done : .skip, track: track)
-        playToken += 1
+    func startTrack(_ index: Int, startAt: Double, crossfade: Double) {
+        startTrack(index, startAt: startAt, crossfade: crossfade,
+                   retry: crossfade == 0, attempt: metrics?.begin(crossfade > 0 ? .crossfade : .retry))
+    }
+
+    private func startTrack(_ index: Int, startAt: Double = 0, crossfade: Double = 0,
+                            retry: Bool = false, attempt: PlaybackMetrics.Attempt?) {
+        guard queues.store.items.indices.contains(index) else {
+            attempt?.finish(.failed)
+            return
+        }
+        if !retry {
+            streams.beginTrack()
+            listenTracker.end(crossfade > 0 ? .done : .skip, track: track)
+        }
+        invalidatePlayback()
         let token = playToken
-        queueStore.index = index
-        resumeAt = nil
-        let e = queueStore.items[index]
+        queues.select(index)
+        events.recovery.cancelAdvance()
+        let e = queues.store.items[index]
         guard let vid = e.videoId else { advance(); return }
-        let player = ensureAudio()
-        resolving = true
-        if crossfade == 0 { player.pause() }
+        let player = events.ensureAudio()
         let requested = Date()
-        playRequestedAt = requested
         EngineLog.write("Çalma isteği \(vid)\(startAt > 1 ? " (\(Int(startAt)). sn'den)" : "")")
 
         let (info, trackLinks) = trackInfo(for: e)
-        track = info
-        position = startAt
-        positionDate = Date()
-        isLoading = true
-        isPlaying = true
-        likeStatus = resolvedLike(e.like, info)
+        state.start(info, at: startAt, requested: requested)
+        if crossfade == 0 { player.pause() }
+        likeStatus = ratings.resolvedLike(e.like, info)
         publishQueue()
         pushNowPlaying()
-        if trackLinks.isEmpty { loadTrackMeta(vid) }
+        if trackLinks.isEmpty && (!retry || trackMeta?.videoId != vid) { loadTrackMeta(vid) }
 
-        Task {
+        streamTask = Task {
+            guard token == playToken else { return }
+            defer { if token == playToken { streamTask = nil } }
             do {
-                let s = try await stream(for: vid)
+                let s = try await PlaybackRecovery.resolve {
+                    try await self.stream(for: vid, attempt: attempt)
+                }
                 guard token == playToken else { return }
                 EngineLog.write(String(format: "Akış çözüldü %@ (+%.1f sn)", vid, Date().timeIntervalSince(requested)))
-                if info.duration <= 0, s.duration > 0 {
-                    track = TrackInfo(videoId: vid, title: info.title, artist: info.artist, album: info.album,
-                                      artwork: info.artwork, duration: s.duration.rounded(.down), links: trackLinks)
-                }
-                streamInfo = s.label + (s.source == "signed" ? M.t(" · hesabınla", " · with your account") : "")
-                currentSource = s.source
-                currentViaPlaylist = s.playlist != nil
-                resolving = false
-                failuresInARow = 0
+                state.streamReady(s)
+                streams.willPlay(s)
+                attempt?.playlist = s.playlist != nil
                 player.load(url: s.playURL, headers: s.headers, duration: s.duration, autoplay: true, startAt: startAt,
-                            gain: audioSettings.gain(forSong: s.loudnessDb), crossfade: crossfade)
+                            gain: audioSettings.gain(forSong: s.loudnessDb), crossfade: crossfade, attempt: attempt)
                 if let db = s.loudnessDb {
                     EngineLog.write(String(format: "Ses yüksekliği %@: %+.1f dB → kazanç %.2f", vid, db, AudioSettings.gain(for: db)))
                 } else {
@@ -440,227 +286,103 @@ final class PlaybackController {
                 }
                 pushNowPlaying()
                 saveSession()
-                listenTracker.begin(e, startAt: startAt, radio: queueStore.isRadio)
-                afterStart(vid)
+                if !retry { listenTracker.begin(e, startAt: startAt) }
+                queues.afterStart(vid)
             } catch {
                 guard token == playToken else { return }
-                resolving = false
-                skipUnplayable(error.localizedDescription)
+                attempt?.finish(.failed)
+                if PlaybackRecovery.isTransient(error) {
+                    events.suspend(error.localizedDescription, at: startAt)
+                    saveSession()
+                } else {
+                    events.handleFailure(error.localizedDescription)
+                }
             }
         }
     }
 
     private func loadTrackMeta(_ videoId: String) {
+        let token = playToken
         Task {
+            guard token == playToken else { return }
             let meta = try? await call("trackMeta", ["videoId": videoId], as: TrackMeta.self)
-            if track?.videoId == videoId {
+            if token == playToken, track?.videoId == videoId {
                 trackMeta = TrackMetaState(videoId: videoId, meta: meta)
             }
         }
     }
 
-    /// A track that can't be played is skipped (like the official apps do); after a few
-    /// in a row playback stops instead of running through the whole queue.
-    private func skipUnplayable(_ reason: String) {
-        EngineLog.write("Çalınamadı \(track?.videoId ?? "?"): \(reason)")
-        streamInfo = M.t("Çalınamadı: \(reason)", "Couldn't play: \(reason)")
-        failuresInARow += 1
-        guard failuresInARow < 3, queueStore.index + 1 < queueStore.items.count else {
-            finishQueue()
-            return
-        }
-        let token = playToken
-        Task {
-            try? await Task.sleep(nanoseconds: 1_200_000_000)
-            guard token == playToken else { return }
-            advance()
-        }
-    }
-
-    private func afterStart(_ videoId: String) {
-        if queueStore.index >= queueStore.items.count - 3 {
-            Task {
-                await loadMoreQueue()
-                await ensureUpcoming()
-            }
-        }
-        // Resolve the next track's address now, and once this one has played a few seconds
-        // (not while skipping through) load the next one's first 10 seconds, so the change
-        // to it is immediate. Nothing is written to disk.
-        if queueStore.items.indices.contains(queueStore.index + 1), let next = queueStore.items[queueStore.index + 1].videoId {
-            Task {
-                guard let s = try? await stream(for: next) else { return }
-                try? await Task.sleep(nanoseconds: 3_000_000_000)
-                guard track?.videoId == videoId, repeatMode != .one,
-                      queueStore.items.indices.contains(queueStore.index + 1), queueStore.items[queueStore.index + 1].videoId == next else { return }
-                audio?.prepareNext(url: s.playURL, headers: s.headers)
-                EngineLog.write("Sıradaki hazır: \(next) (ilk \(Int(AudioPlayer.standbySeconds)) sn)")
-            }
-        }
-        // The play is reported to the account's history from ListenTracker.note, once heard.
-    }
-
-    /// The list's next page. A page whose songs were all there already (or left out) is
-    /// followed by the next one, three pages at most.
-    private func loadMoreQueue() async {
-        guard !loadingMore else { return }
-        loadingMore = true
-        defer { loadingMore = false }
-        for _ in 0..<3 {
-            guard let token = queueStore.continuation else { return }
-            guard let more = try? await call("queueMore", ["token": token], as: WatchQueue.self) else {
-                queueStore.continuation = nil
-                return
-            }
-            // The queue may have been replaced while this was loading.
-            guard queueStore.continuation == token else { return }
-            let before = queueStore.items.count
-            appendUpcoming(more.items)
-            queueStore.continuation = more.items.isEmpty || more.continuation == token ? nil : more.continuation
-            publishQueue()
-            if queueStore.items.count > before { return }
-        }
-    }
-
-    private func publishQueue() {
-        let out = queueStore.snapshot
-        if out != queue { queue = out }
-        let upcoming = queueStore.hasUpcoming
+    func publishQueue() {
+        let out = queues.store.panelRows
+        if out.change != queue.change || out.ratingRevision != queue.ratingRevision { queue = out }
+        let upcoming = queues.store.hasUpcoming
         if upcoming != hasUpcoming { hasUpcoming = upcoming }
     }
 
-    private func pushNowPlaying() {
+    func pushNowPlaying() {
         lastNowPlayingPush = Date()
         nowPlaying.refresh()
     }
 
-    // MARK: - Audio callbacks
-
-    private func audioTime(_ t: Double) {
-        guard !resolving else { return }
-        listenTracker.note(t, playing: track?.videoId, loggedIn: loggedIn)
-        let now = Date()
-        if now > seekGuard, abs(position(at: now) - t) > 0.3 {
-            position = t
-            positionDate = now
-        }
+    func playbackTick(_ seconds: Double, now: Date) {
+        queues.prepareIfDue()
+        listenTracker.note(seconds, playing: track?.videoId, loggedIn: loggedIn)
         if now.timeIntervalSince(lastNowPlayingPush) > 5 { pushNowPlaying() }
-        if now.timeIntervalSince(lastSessionSave) > 15 { saveSession() }
+        if sessions.shouldSave(at: now) { saveSession() }
     }
 
-    private func audioState(playing: Bool, buffering: Bool) {
-        guard !resolving else { return }
-        let now = Date()
-        if playing, !buffering, let asked = playRequestedAt {
-            playRequestedAt = nil
-            EngineLog.write(String(format: "Ses başladı %@ (+%.1f sn)", track?.videoId ?? "?", now.timeIntervalSince(asked)))
-        }
-        var changed = false
-        if isLoading != buffering {
-            isLoading = buffering
-            changed = true   // the widget's clock stops while buffering and resumes after
-        }
-        if now > seekGuard, let audio {
-            position = audio.currentTime
-            positionDate = now
-        }
-        if now > playGuard, isPlaying != playing {
-            // Diagnostic log: the player changed the state on its own (not a click).
-            EngineLog.write("Durum: oynatıcı \(playing ? "çalıyor" : "durdu")\(buffering ? " (ara belleğe alıyor)" : "")")
-            isPlaying = playing
-            changed = true
-        }
-        if changed { pushNowPlaying() }
-    }
+    func advance() { advance(.automatic) }
 
-    private func audioEnded() {
-        listenTracker.end(.done, track: track)
-        // Sleep timer set to the end of this song: stop here. Play again goes on with the
-        // next song.
-        if audioSettings.endOfSongReached() {
-            isPlaying = false
-            isLoading = false
-            pushNowPlaying()
-            return
-        }
-        if repeatMode == .one, let audio {
-            audio.seek(to: 0)
-            audio.play()
-            position = 0
-            positionDate = Date()
-            pushNowPlaying()
-            if queueStore.items.indices.contains(queueStore.index) { listenTracker.begin(queueStore.items[queueStore.index], startAt: 0, radio: queueStore.isRadio) }
-            return
-        }
-        advance()
-    }
-
-    private func audioFailed(_ message: String) {
-        guard let vid = track?.videoId else { return }
-        EngineLog.write("Çalma hatası \(vid) [\(currentSource)\(currentViaPlaylist ? ", liste" : "")]: \(message)")
-        streams[vid] = nil
-        if currentViaPlaylist, !directOnly.contains(vid) {
-            // The playlist made from the file's index was refused: play the file itself,
-            // from where it was.
-            directOnly.insert(vid)
-            startTrack(queueStore.index, startAt: position(at: Date()))
-        } else if currentSource == "signed" {
-            // The deciphered stream was refused: use the other route for this track.
-            unsignedOnly.insert(vid)
-            startTrack(queueStore.index)
-        } else if retriedVideo != vid {
-            // The address may simply have expired: ask for a fresh one once.
-            retriedVideo = vid
-            startTrack(queueStore.index)
-        } else {
-            skipUnplayable(message)
-        }
-    }
-
-    private func advance() {
-        let n = queueStore.index + 1
-        if n < queueStore.items.count {
-            startTrack(n)
-        } else if queueStore.continuation != nil {
-            isLoading = true
+    private func advance(_ kind: PlaybackMetrics.Kind) {
+        let n = queues.store.index + 1
+        if n < queues.store.items.count {
+            startTrack(n, attempt: metrics?.begin(kind))
+        } else if queues.store.continuation != nil ||
+                    (queues.store.isAtLast && !queues.store.upNextCleared && repeatMode != .all) {
+            let attempt = metrics?.begin(kind)
+            state.setPaging(true)
+            let token = playToken
+            let generation = queues.generation
             Task {
-                await loadMoreQueue()
-                if queueStore.index + 1 < queueStore.items.count { startTrack(queueStore.index + 1) } else { finishQueue() }
+                guard token == playToken, generation == queues.generation else { return }
+                await queues.ensureUpcoming()
+                guard token == playToken, generation == queues.generation else { return }
+                if queues.store.index + 1 < queues.store.items.count {
+                    attempt?.mark(.queue)
+                    startTrack(queues.store.index + 1, attempt: attempt)
+                } else if repeatMode == .all, queues.store.continuation == nil, !queues.store.items.isEmpty {
+                    startTrack(queues.store.firstIndex(disliked: ratings.leftOut), attempt: attempt)
+                } else { finishQueue() }
             }
-        } else if repeatMode == .all, !queueStore.items.isEmpty {
-            startTrack(0)
+        } else if repeatMode == .all, !queues.store.items.isEmpty {
+            startTrack(queues.store.firstIndex(disliked: ratings.leftOut), attempt: metrics?.begin(kind))
         } else {
             finishQueue()
         }
     }
 
-    private func finishQueue() {
+    func finishQueue() {
+        metrics?.cancel()
         audio?.pause()
         audio?.seek(to: 0)
-        isPlaying = false
-        isLoading = false
-        position = 0
-        positionDate = Date()
+        state.stop(rewind: true)
         pushNowPlaying()
     }
 
     // MARK: - Transport
 
     func togglePlay() {
-        guard track != nil, !resolving else { return }
+        guard track != nil, !state.resolving else { return }
         // Restored at launch and not loaded yet: start it where it was left.
-        if let at = resumeAt, audio?.hasItem != true {
+        if let at = state.resumeAt, audio?.hasItem != true {
             EngineLog.write("Kullanıcı: çal (kaldığı yerden, \(Int(at)). sn)")
-            failuresInARow = 0
-            startTrack(queueStore.index, startAt: at)
+            events.recovery.reset()
+            startTrack(queues.store.index, startAt: at, attempt: metrics?.begin(.resume))
             return
         }
         guard let audio, audio.hasItem else { return }
-        position = audio.currentTime
-        positionDate = Date()
-        isPlaying.toggle()
+        state.toggle(at: audio.currentTime)
         EngineLog.write("Kullanıcı: \(isPlaying ? "çal" : "duraklat")")
-        playGuard = Date().addingTimeInterval(0.5)
         if isPlaying { audio.play() } else { audio.pause() }
         pushNowPlaying()
         if !isPlaying {
@@ -671,25 +393,23 @@ final class PlaybackController {
 
     func next() {
         guard track != nil else { return }
-        failuresInARow = 0
-        advance()
+        events.recovery.reset()
+        advance(.next)
     }
 
     func previous() {
         guard track != nil else { return }
-        if position(at: Date()) > 3 || queueStore.index == 0 {
-            seek(to: 0)
+        // Past the songs disliked meanwhile; without one before it, to its start.
+        if position(at: Date()) <= 3, let before = queues.store.previousIndex(disliked: ratings.leftOut) {
+            events.recovery.reset()
+            startTrack(before, attempt: metrics?.begin(.previous))
         } else {
-            failuresInARow = 0
-            startTrack(queueStore.index - 1)
+            seek(to: 0)
         }
     }
 
     func seek(to t: Double) {
-        if resumeAt != nil, audio?.hasItem != true { resumeAt = max(0, t) }
-        position = max(0, t)
-        positionDate = Date()
-        seekGuard = Date().addingTimeInterval(0.9)
+        state.seek(to: t, hasItem: audio?.hasItem == true)
         audio?.seek(to: t)
         pushNowPlaying()
     }
@@ -699,148 +419,29 @@ final class PlaybackController {
         if isPlaying { togglePlay() }
     }
 
-    /// The player says the end is near and the next song is ready: start it, overlapping.
-    private func crossfadeToNext() {
-        let length = AudioSettings.crossfadeSeconds
-        let n = queueStore.index + 1
-        guard length > 0, isPlaying, let audio, queueStore.items.indices.contains(queueStore.index), queueStore.items.indices.contains(n),
-              AudioSettings.mayCrossfade(from: queueStore.items[queueStore.index], to: queueStore.items[n],
-                                repeatOne: repeatMode == .one, sleepAtEnd: audioSettings.sleepTimer == .endOfSong),
-              let next = queueStore.items[n].videoId, let s = streams[next], s.expires > Date(),
-              audio.preparedURL == s.playURL
-        else { return }
-        failuresInARow = 0
-        startTrack(n, crossfade: length)
-    }
-
     /// Quitting: the sound fades out first; `done` follows (the app waits for it).
     func fadeOutForQuit(then done: @escaping () -> Void) {
         guard isPlaying, let audio else { done(); return }
         audio.pause(then: done)
     }
 
-    private func rate(_ status: LikeStatus) {
-        likeStatus = status
-        guard let id = track?.videoId else { return }
-        updateLiked(id, title: track?.title, artist: track?.artist, status: status)
-        if queueStore.items.indices.contains(queueStore.index) { queueStore.items[queueStore.index].like = status }
-        rememberRating(id, status)
-        Task { _ = try? await call("rate", ["videoId": id, "status": status.rawValue], as: Ignored.self) }
-    }
+    // MARK: - Ratings
 
     func like() {
-        rate(likeStatus == .like ? .indifferent : .like)
+        guard let id = track?.videoId else { return }
+        rate(videoId: id, status: likeStatus == .like ? .indifferent : .like)
     }
 
-    /// YouTube Music's own "beğenmedim": the account learns from it and stops recommending
-    /// the song. The app also skips it now and keeps it out of every queue it builds.
     func dislike() {
-        rate(likeStatus == .dislike ? .indifferent : .dislike)
-        if likeStatus == .dislike { next() }
+        guard let id = track?.videoId else { return }
+        rate(videoId: id, status: likeStatus == .dislike ? .indifferent : .dislike)
     }
 
-    /// Rate any song (from a list's menu), not only the one playing.
-    func rate(videoId: String, status: LikeStatus) {
-        if track?.videoId == videoId {
-            if status == .dislike { dislike() } else { rate(status) }
-            return
-        }
-        rememberRating(videoId, status)
-        updateLiked(videoId, title: nil, artist: nil, status: status)
-        Task { _ = try? await call("rate", ["videoId": videoId, "status": status.rawValue], as: Ignored.self) }
-    }
-
-    // MARK: - Is the playing song among my liked songs?
-    //
-    // YouTube's queue data often says nothing about a song being liked (or the song was
-    // liked as its music video, under another id), so Liked Music is indexed like the
-    // playlists: its video ids and "title|artist" keys, read at launch and kept in step
-    // with every rating made here.
-
-    @ObservationIgnored private var likedIndex: IndexedPlaylist?
-
-    private func inLiked(_ videoId: String, title: String, artist: String) -> Bool {
-        guard let liked = likedIndex else { return false }
-        if liked.videos.contains(videoId) { return true }
-        if let k = IndexedPlaylist.key(title: title, artist: artist) { return liked.keys.contains(k) }
-        return false
-    }
-
-    /// A rating YouTube or the user gave wins; otherwise the song is liked when it is in
-    /// Liked Music, under this id or as the same song.
-    private func resolvedLike(_ like: LikeStatus?, _ info: TrackInfo) -> LikeStatus {
-        if let like, like == .like || like == .dislike { return like }
-        if like == nil || like == .indifferent, inLiked(info.videoId, title: info.title, artist: info.artist) { return .like }
-        return .indifferent
-    }
-
-    private func updateLiked(_ videoId: String, title: String?, artist: String?, status: LikeStatus) {
-        guard var liked = likedIndex else { return }
-        let key = title.flatMap { t in artist.flatMap { IndexedPlaylist.key(title: t, artist: $0) } }
-        if status == .like {
-            liked.videos.insert(videoId)
-            if let key { liked.keys.insert(key) }
-        } else {
-            liked.videos.remove(videoId)
-            if let key { liked.keys.remove(key) }
-        }
-        likedIndex = liked
-    }
-
-    /// Reads Liked Music's songs (with the playlists' index, LibraryStore.rebuildIndex).
-    func refreshLikedIndex() async {
-        guard let d = try? await call("playlistIndex", ["playlistId": "LM"], as: PlaylistIndexData.self) else { return }
-        var keys: Set<String> = []
-        for t in d.tracks { if let k = IndexedPlaylist.key(title: t.t, artist: t.a) { keys.insert(k) } }
-        likedIndex = IndexedPlaylist(id: "LM", title: d.title, thumbnail: nil, editable: false,
-                                     videos: Set(d.tracks.map(\.v)), keys: keys)
-        refreshLike()
-        EngineLog.write("Beğenilenler dizini: \(d.tracks.count) şarkı")
-    }
-
-    /// Once Liked Music is read, the playing song's button catches up.
-    private func refreshLike() {
-        guard let t = track, queueStore.items.indices.contains(queueStore.index), queueStore.items[queueStore.index].videoId == t.videoId else { return }
-        likeStatus = resolvedLike(queueStore.items[queueStore.index].like, t)
-    }
-
-    // MARK: - Disliked songs stay out of queues
-
-    /// Observed: menus and rows that ask `isDisliked` change with it ("Undo Dislike").
-    private var disliked: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "dislikedVideos") ?? [])
-
-    func isDisliked(_ videoId: String?) -> Bool {
-        videoId.map { disliked.contains($0) } ?? false
-    }
-
-    private func rememberRating(_ videoId: String, _ status: LikeStatus) {
-        PageCache.shared.markStale { $0.hasPrefix("page|VLLM|") }
-        ListeningLog.shared.record(ListeningLog.Rating(t: Int(Date().timeIntervalSince1970), v: videoId, s: status.rawValue))
-        if status == .dislike {
-            disliked.insert(videoId)
-            // Take it out of what's coming up.
-            if queueStore.dropUpcoming(videoId: videoId) { publishQueue() }
-        } else {
-            disliked.remove(videoId)
-        }
-        UserDefaults.standard.set(Array(disliked.suffix(2000)), forKey: "dislikedVideos")
-    }
-
-    // MARK: - Radio cleanup
-
-    /// Radios are arranged (official versions first…) unless switched off in Ayarlar.
-    private var curateRadio: Bool {
-        UserDefaults.standard.object(forKey: "curateRadio") as? Bool ?? true
-    }
-
-    /// A freshly built queue: disliked songs out and, in a radio, the cleanup (QueueStore).
-    private func arranged(_ q: WatchQueue, keep keepIndex: Int?) -> ([QueueEntry], Int) {
-        queueStore.arranged(q, keep: keepIndex, disliked: disliked, curate: curateRadio)
-    }
-
-    /// Adds rows to the end of the queue, arranged in a radio (QueueStore).
-    private func appendUpcoming(_ rows: [QueueEntry]) {
-        queueStore.appendUpcoming(rows, disliked: disliked, curate: curateRadio)
+    func rate(videoId: String, status: LikeStatus, confirmed: (() -> Void)? = nil) {
+        ratings.submit(videoId, status, track: track, confirmed: confirmed)
+        guard track?.videoId == videoId else { return }
+        likeStatus = status
+        if status == .dislike { next() }
     }
 
     // MARK: - The listener's own queue
@@ -848,90 +449,51 @@ final class PlaybackController {
     /// Whether anything comes after the current song (for "Sırayı Boşalt").
     private(set) var hasUpcoming = false
 
-    /// The songs a card stands for, ready for the queue. `single`: just that song, with
-    /// what its own queue gives (large cover, album, rating); otherwise an album's or
-    /// playlist's songs, a few pages at most, disliked ones left out.
+    var queueGeneration: Int { queues.generation }
+
     func queueRows(endpoint: String, single videoId: String? = nil) async -> [QueueEntry] {
-        guard let q = try? await call("watchQueue", ["endpoint": endpoint, "context": ""], as: WatchQueue.self)
-        else { return [] }
-        if let videoId {
-            return q.items.first { $0.videoId == videoId }.map { [$0] } ?? []
-        }
-        var rows = q.items
-        var token = q.continuation
-        var pages = 0
-        while let t = token, pages < 4, rows.count < 300 {
-            guard let more = try? await call("queueMore", ["token": t], as: WatchQueue.self),
-                  !more.items.isEmpty else { break }
-            rows += more.items
-            token = more.continuation == t ? nil : more.continuation
-            pages += 1
-        }
-        var seen = Set<String>()
-        return filtered(rows, keep: nil).0.filter { e in e.videoId.map { seen.insert($0).inserted } ?? false }
+        await queues.queueRows(endpoint: endpoint, single: videoId)
     }
 
-    /// Puts songs in the queue: right after the current song (`next`, "Sıradaki Olarak
-    /// Çal") or after the songs added before them ("Sıraya Ekle").
     func enqueue(_ rows: [QueueEntry], next: Bool) {
-        guard let at = queueStore.enqueue(rows, next: next) else { return }
-        publishQueue()
-        saveSession()
-        if at == queueStore.index + 1 { readyNext() }
-        EngineLog.write("Kullanıcı: \(next ? "sıradaki olarak" : "sıraya") \(rows.count) şarkı eklendi (\(rows.first?.title ?? "?")\(rows.count > 1 ? "…" : ""))")
+        if queues.enqueue(rows, next: next) { saveSession() }
     }
 
-    /// "Sıradan Kaldır" on a song in "Sıradaki".
-    func removeFromQueue(index: Int) {
-        guard let gone = queueStore.remove(at: index) else { return }
-        publishQueue()
-        saveSession()
-        if index == queueStore.index + 1 { readyNext() }
-        EngineLog.write("Kullanıcı: sıradan kaldırıldı: \(gone.title)")
+    func removeFromQueue(rowKey: UInt64) {
+        guard let index = queues.store.upcomingIndex(for: rowKey) else { return }
+        if queues.removeFromQueue(index: index) { saveSession() }
     }
 
-    /// "Sırayı Boşalt": everything after the current song goes, and nothing is filled in
-    /// after it (no next page, no radio) until something new is played.
+    /// A song hidden without a rating: out of what comes up.
+    func leaveOut(_ videoId: String) {
+        if queues.leaveOut(videoId) { saveSession() }
+    }
+
+    func leaveOut(artistId: String) {
+        if queues.leaveOut(artistId: artistId) { saveSession() }
+    }
+
+    func discardHistoryIndex() { queues.discardHistoryIndex() }
+    func refreshHistoryIndex() { queues.refreshHistoryIndex() }
+
     func clearUpcoming() {
-        guard let dropped = queueStore.clearUpcoming() else { return }
-        audio?.discardNext()
-        publishQueue()
+        guard queues.clearUpcoming() else { return }
+        state.setPaging(false)
         saveSession()
-        EngineLog.write("Kullanıcı: sıra boşaltıldı (\(dropped) şarkı)")
     }
 
-    /// The song after the current one changed: get the new one ready, as at a song's start.
-    private func readyNext() {
-        guard audio?.hasItem == true, let current = track?.videoId, repeatMode != .one else { return }
-        guard queueStore.items.indices.contains(queueStore.index + 1), let next = queueStore.items[queueStore.index + 1].videoId else {
-            audio?.discardNext()
-            return
-        }
-        Task {
-            guard let s = try? await stream(for: next), track?.videoId == current,
-                  queueStore.items.indices.contains(queueStore.index + 1), queueStore.items[queueStore.index + 1].videoId == next else { return }
-            audio?.prepareNext(url: s.playURL, headers: s.headers)
-            EngineLog.write("Sıradaki hazır: \(next) (sıra değişti)")
-        }
-    }
-
-    /// Drops disliked songs from a freshly built queue (keeping the one asked for).
-    private func filtered(_ entries: [QueueEntry], keep keepIndex: Int?) -> ([QueueEntry], Int) {
-        QueueStore.withoutDisliked(entries, keep: keepIndex, disliked: disliked)
-    }
-
-    func shuffle() {
-        guard queueStore.shuffleUpcoming() else { return }
-        publishQueue()
-    }
+    func shuffle() { queues.shuffle() }
 
     func cycleRepeat() {
-        repeatMode = repeatMode.next
+        let previous = repeatMode
+        state.repeatMode = previous.next
+        queues.repeatChanged(from: previous)
     }
 
-    func playQueue(index: Int) {
-        failuresInARow = 0
-        startTrack(index)
+    func playQueue(rowKey: UInt64) {
+        guard let index = queues.store.upcomingIndex(for: rowKey) else { return }
+        events.recovery.reset()
+        startTrack(index, attempt: metrics?.begin(.queue))
     }
 
     // MARK: - Media keys / Control Center
@@ -948,4 +510,26 @@ final class PlaybackController {
     func remotePrevious() { previous() }
 }
 
-extension PlaybackController: AudioSettingsHost {}
+extension PlaybackController: AudioSettingsHost, PlaybackEventHost {}
+
+extension PlaybackController: RatingStoreDelegate {
+    func ratingDidCommit(_ videoId: String, status: LikeStatus) {
+        queues.ratingDidCommit(videoId, status: status)
+    }
+
+    func ratingsDidRefresh(videoId: String?) {
+        guard let t = track, videoId == nil || videoId == t.videoId,
+              queues.store.items.indices.contains(queues.store.index),
+              queues.store.items[queues.store.index].videoId == t.videoId else { return }
+        likeStatus = ratings.resolvedLike(queues.store.items[queues.store.index].like, t)
+    }
+}
+
+extension PlaybackController: QueueHost {
+    var hasAudioItem: Bool { audio?.hasItem == true }
+    var canBufferNext: Bool { isPlaying && !isLoading && !state.awaitingPlayback }
+    func prepareNext(_ stream: ResolvedStream) {
+        audio?.prepareNext(url: stream.playURL, headers: stream.headers)
+    }
+    func discardNext() { audio?.discardNext() }
+}

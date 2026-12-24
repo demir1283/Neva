@@ -4,6 +4,47 @@ import Foundation
 import CryptoKit
 import WebKit
 
+/// Where the script engine is made. JavaScriptCore ties its own timers (memory clean-up) to
+/// the run loop of the thread its engine was made on, and each of them first waits for the
+/// script to pause. Made on the main thread, they held up drawing and scrolling whenever the
+/// script was reading a long answer; here nobody waits for them.
+private final class ScriptThread: @unchecked Sendable {
+    static let shared = ScriptThread()
+    /// Set once, before `init` returns.
+    private var loop: CFRunLoop?
+
+    private init() {
+        let ready = DispatchSemaphore(value: 0)
+        let thread = Thread { [self] in
+            loop = CFRunLoopGetCurrent()
+            RunLoop.current.add(NSMachPort(), forMode: .default)   // keeps the loop running
+            ready.signal()
+            while true {
+                autoreleasepool { _ = RunLoop.current.run(mode: .default, before: .distantFuture) }
+            }
+        }
+        thread.name = "ytmusic.script.timers"
+        thread.qualityOfService = .userInitiated
+        thread.start()
+        ready.wait()
+    }
+
+    private final class Made: @unchecked Sendable { var context: JSContext? }
+
+    func context() -> JSContext? {
+        guard let loop else { return nil }
+        let made = Made()
+        let done = DispatchSemaphore(value: 0)
+        CFRunLoopPerformBlock(loop, CFRunLoopMode.defaultMode.rawValue) {
+            made.context = JSContext()
+            done.signal()
+        }
+        CFRunLoopWakeUp(loop)
+        done.wait()
+        return made.context
+    }
+}
+
 /// Runs the YouTube Music data layer without a web page.
 ///
 /// The same script the hidden web player used (`BridgeScript.source`) is evaluated in a
@@ -24,8 +65,26 @@ final class NativeCore: BridgeTransport, @unchecked Sendable {
     /// goes to YouTube.
     private var priority: RequestGate.Priority = .high
 
+    // Confined to the script queue, like the JS promises they complete.
+    private final class Command: @unchecked Sendable {
+        // Only the script queue reads or changes this flag.
+        var cancelled = false
+    }
+    private var command = Command()
+    private var requests: [UUID: (command: Command, task: Task<Void, Never>)] = [:]
+    private var invalidated = false
+
+    func invalidate() {
+        session.invalidateAndCancel()
+        queue.async { [self] in
+            invalidated = true
+            for request in requests.values { request.task.cancel() }
+            requests.removeAll()
+        }
+    }
+
     init?() {
-        guard let c = JSContext() else { return nil }
+        guard let c = ScriptThread.shared.context() else { return nil }
         ctx = c
         let cfg = URLSessionConfiguration.default
         cfg.httpCookieStorage = HTTPCookieStorage.shared
@@ -72,25 +131,39 @@ final class NativeCore: BridgeTransport, @unchecked Sendable {
             // Through the gate: a few at a time per host, busy answers to reads retried
             // (RequestGate). The waiting happens there, not on this queue.
             let request = req
-            let core = self
-            let priority = core?.priority ?? .high
+            guard let core = self, !core.invalidated else {
+                reject.call(withArguments: ["Cancelled"])
+                return
+            }
+            let priority = core.priority
+            let command = core.command
+            guard !command.cancelled else {
+                reject.call(withArguments: ["Cancelled"])
+                return
+            }
             // The account's cookies only for YouTube's and Google's sites; another site's
             // requests go without them, and what it sets is kept in memory only.
             let via = YTAuth.isGoogleHost(u.host ?? "") ? session : NoCacheSession.shared
-            Task.detached {
+            let id = UUID()
+            let task = Task.detached {
                 let (data, status, error) = await RequestGate.shared.send(request, with: via, priority: priority)
                 let text = String(decoding: data ?? Data(), as: UTF8.self)
                 let message = error?.localizedDescription
                 queue.async {
                     // What runs now continues the command that made this request.
-                    core?.priority = priority
-                    if let message {
+                    core.requests[id] = nil
+                    core.priority = priority
+                    core.command = command
+                    if core.invalidated || command.cancelled {
+                        reject.call(withArguments: ["Cancelled"])
+                    } else if let message {
                         reject.call(withArguments: [message])
                     } else {
                         resolve.call(withArguments: [status, text])
                     }
                 }
             }
+            core.requests[id] = (command, task)
         }
         ctx.setObject(unsafeBitCast(http, to: AnyObject.self), forKeyedSubscript: "__nativeHttp" as NSString)
         ctx.evaluateScript(BridgeScript.nativePrelude)
@@ -109,8 +182,40 @@ final class NativeCore: BridgeTransport, @unchecked Sendable {
     /// Calls one of the script's commands and returns its JSON result. Its requests wait in
     /// `priority`'s line (RequestGate).
     func call(_ name: String, argsJSON: String, priority: RequestGate.Priority) async throws -> String {
+        try Task.checkCancellation()
+        let command = Command()
+        // Once issued, writes need a definitive answer even if their view goes away.
+        let reads = Self.cancellableReads
+        guard reads.contains(name) else {
+            return try await invoke(name, argsJSON: argsJSON, priority: priority, command: command)
+        }
+        return try await readCommand(name, argsJSON: argsJSON, priority: priority, command: command)
+    }
+
+    private static let cancellableReads: Set<String> = ["browse", "browseIn", "home", "search", "searchMore", "searchSuggestions",
+                                  "libraryPage", "more", "categoryCovers", "channelPhotos", "playlistIndex",
+                                  "ytHome", "ytSearch", "ytRelated", "tracklist", "lyrics", "queueMore", "videoDurations"]
+
+    private func readCommand(_ name: String, argsJSON: String, priority: RequestGate.Priority, command: Command) async throws -> String {
+        return try await withTaskCancellationHandler {
+            let value = try await invoke(name, argsJSON: argsJSON, priority: priority, command: command)
+            try Task.checkCancellation()
+            return value
+        } onCancel: {
+            self.queue.async {
+                command.cancelled = true
+                for request in self.requests.values where request.command === command {
+                    request.task.cancel()
+                }
+            }
+        }
+    }
+
+    private func invoke(_ name: String, argsJSON: String, priority: RequestGate.Priority, command: Command) async throws -> String {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<String, Error>) in
             queue.async { [self, ctx] in
+                self.command = command
+                guard !invalidated, !command.cancelled else { cont.resume(throwing: CancellationError()); return }
                 self.priority = priority
                 guard let api = ctx.objectForKeyedSubscript("__ytmusic"), !api.isUndefined,
                       let promise = api.invokeMethod("call", withArguments: [name, argsJSON]),
@@ -122,6 +227,7 @@ final class NativeCore: BridgeTransport, @unchecked Sendable {
                     cont.resume(returning: value.toString() ?? "null")
                 }
                 let fail: @convention(block) (JSValue) -> Void = { error in
+                    guard !command.cancelled else { cont.resume(throwing: CancellationError()); return }
                     var message = error.toString() ?? M.t("Bilinmeyen hata", "Unknown error")
                     if error.isObject, let m = error.objectForKeyedSubscript("message"), m.isString {
                         message = m.toString() ?? message
@@ -237,6 +343,8 @@ enum YTAuth {
         let cookies: [HTTPCookie] = await withCheckedContinuation { cont in
             WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cont.resume(returning: $0) }
         }
+        // The session may have ended while WebKit was reading the previous account.
+        guard !Task.isCancelled else { return }
         let storage = HTTPCookieStorage.shared
         if force { clearCookies() }
         for c in cookies where isAccountCookie(c) { storage.setCookie(c) }

@@ -58,18 +58,28 @@
 
     // Each channel's own square picture (its avatar on regular YouTube), by channel id.
     // YouTube Music's artist pages often carry only a wide banner, which crops badly.
+    // Four at a time; once YouTube says there are too many requests (429), the rest are
+    // left for later (`_busy`: how many): each one sent on only brought another refusal.
     async channelPhotos({ ids }) {
       const out = {};
       const errors = new Map();
-      await Promise.all((ids || []).slice(0, 30).map(async (id) => {
-        try {
-          const r = await webApi('browse', { browseId: id });
-          out[id] = channelAvatar(r);
-        } catch (e) {
-          // Left out (asked again later); why, for the log.
-          errors.set(e.message, (errors.get(e.message) || 0) + 1);
+      const waiting = (ids || []).slice(0, 30);
+      let busy = false;
+      const reader = async () => {
+        while (waiting.length && !busy) {
+          const id = waiting.shift();
+          try {
+            const r = await webApi('browse', { browseId: id });
+            out[id] = channelAvatar(r);
+          } catch (e) {
+            if (e.status === 429) busy = true;
+            // Left out (asked again later); why, for the log.
+            errors.set(e.message, (errors.get(e.message) || 0) + 1);
+          }
         }
-      }));
+      };
+      await Promise.all([reader(), reader(), reader(), reader()]);
+      if (busy) out._busy = String(waiting.length);
       if (errors.size) out._why = [...errors].map(([m, n]) => `${n}× ${m}`).join('; ');
       return out;
     },
@@ -180,12 +190,13 @@
       };
     },
 
-    // Regular YouTube search; `long`: only videos over 20 minutes (sets, live recordings).
-    async ytSearch({ query, long }) {
-      const body = { query };
-      if (long) body.params = 'EgIYAg%3D%3D';
-      const r = await webApi('search', body);
-      return { items: uniqueYt(ytItems(r)), musicOnly: false };
+    // Regular YouTube search, videos only; `long`: over 20 minutes (sets, live recordings).
+    // `token`: the next page of a search made before.
+    async ytSearch({ query, long, token }) {
+      const r = await webApi('search', token ? { continuation: token }
+        : { query, params: long ? 'EgIYAg%3D%3D' : 'EgIQAQ%3D%3D' });
+      const next = ytNextToken(r);
+      return { items: uniqueYt(ytItems(r)), musicOnly: false, continuation: next === token ? null : next };
     },
 
     // What regular YouTube suggests next to a video (where similar sets cluster).
@@ -437,8 +448,10 @@
 
 
 
-    bootstrap({ html, hasAuth, lang, region, forceLang, ui }) {
+    bootstrap({ html, hasAuth, lang, region, forceLang, ui, phrases }) {
       uiTurkish = ui === 'tr';
+      uiLang = ui || 'en';
+      uiPhrases = phrases || {};
       const cfg = {};
       let parsed = false, i = 0;
       while ((i = html.indexOf('ytcfg.set(', i)) >= 0) {
@@ -490,34 +503,27 @@
     async playerData({ videoId, sts }) {
       const ctx = { contentPlaybackContext: { html5Preference: 'HTML5_PREF_WANTS' } };
       if (sts) ctx.contentPlaybackContext.signatureTimestamp = sts;
-      const r = await api('player', { videoId, playbackContext: ctx, contentCheckOk: true, racyCheckOk: true });
-      const ps = r.playabilityStatus || {};
-      const sd = r.streamingData || {};
-      return {
-        status: ps.status || '',
-        reason: ps.reason || text(ps.errorScreen?.playerErrorMessageRenderer?.reason) || '',
-        videoId: r.videoDetails?.videoId || null,
-        length: Number(r.videoDetails?.lengthSeconds) || 0,
-        formats: (sd.adaptiveFormats || []).filter((f) => String(f.mimeType || '').startsWith('audio/')).map((f) => ({
-          itag: f.itag || 0,
-          mimeType: f.mimeType || '',
-          bitrate: f.bitrate || 0,
-          averageBitrate: f.averageBitrate || 0,
-          url: f.url || null,
-          cipher: f.signatureCipher || f.cipher || null,
-          approxDurationMs: f.approxDurationMs || null,
-          // Where the file's header and its index (time → byte table) sit.
-          initRange: f.initRange ? [Number(f.initRange.start), Number(f.initRange.end)] : null,
-          indexRange: f.indexRange ? [Number(f.indexRange.start), Number(f.indexRange.end)] : null,
-          drc: !!f.isDrc,
-          isDefault: f.audioTrack ? f.audioTrack.audioIsDefault !== false : true,
-          // How much louder than YouTube's reference level this file is (dB).
-          loudnessDb: typeof f.loudnessDb === 'number' ? f.loudnessDb : null,
-        })),
-        loudnessDb: typeof r.playerConfig?.audioConfig?.loudnessDb === 'number' ? r.playerConfig.audioConfig.loudnessDb : null,
-        hls: sd.hlsManifestUrl || null,
-        sabr: !!sd.serverAbrStreamingUrl,
-      };
+      return playerAnswer(await api('player', { videoId, playbackContext: ctx, contentCheckOk: true, racyCheckOk: true }));
+    },
+
+    // The same from regular YouTube, for what YouTube Music doesn't play (YT_PLAYERS).
+    async ytPlayerData({ videoId, sts }) {
+      const ctx = { contentPlaybackContext: { html5Preference: 'HTML5_PREF_WANTS' } };
+      if (sts) ctx.contentPlaybackContext.signatureTimestamp = sts;
+      const why = [];
+      let last = null;
+      for (const p of YT_PLAYERS) {
+        const name = p.client.clientName;
+        try {
+          const a = playerAnswer(await ytPlayer(p, { videoId, playbackContext: ctx, contentCheckOk: true, racyCheckOk: true }));
+          a.client = name;
+          const file = a.formats.some((f) => f.mimeType.startsWith('audio/mp4') && !f.drc && f.isDefault && (f.url || f.cipher));
+          if (a.status === 'OK' && file && (!a.videoId || a.videoId === videoId)) return a;
+          last = a;
+          why.push(`${name}: ${a.status !== 'OK' ? a.reason || a.status : a.sabr ? 'SABR' : '-'}`);
+        } catch (e) { why.push(`${name}: ${e.message}`); }
+      }
+      return Object.assign(last || playerAnswer({}), { status: 'NONE', reason: why.join(', ') });
     },
 
     // The queue YouTube Music would build for this endpoint (playlist, album, radio…).
@@ -541,8 +547,24 @@
           if (more.length > rows.length) { rows = more; r = r2; }
         } catch (e) { /* keep the single song */ }
       }
-      let current = rows.findIndex((x) => x.p.selected);
-      if (current < 0 && w.videoId) current = rows.findIndex((x) => x.p.videoId === w.videoId);
+      let current = pickQueueCurrent(rows, w);
+      if (current < 0 && w.videoId && body.playlistId && (w.params != null || w.index != null || w.playlistSetVideoId != null)) {
+        try {
+          const retryBody = {
+            videoId: w.videoId,
+            playlistId: body.playlistId,
+            isAudioOnly: true,
+            enablePersistentPlaylistPanel: true,
+            tunerSettingValue: 'AUTOMIX_SETTING_NORMAL',
+          };
+          const r2 = await api('next', retryBody);
+          const more = panelRows(r2.contents);
+          if (more.length) {
+            const c2 = pickQueueCurrent(more, { videoId: w.videoId });
+            if (c2 >= 0) { rows = more; r = r2; current = c2; }
+          }
+        } catch (e) { /* fall back below */ }
+      }
       if (current < 0) current = 0;
       const listId = findKey(r, 'playlistPanelRenderer')?.playlistId || body.playlistId || '';
       return {
@@ -564,7 +586,7 @@
         return { browseId: b.browseId,
           pageType: b.browseEndpointContextSupportedConfigs?.browseEndpointContextMusicConfig?.pageType || null };
       }
-      throw new Error(uiTurkish ? 'Bağlantının gittiği yer bulunamadı' : 'Nothing was found behind this link');
+      throw new Error(say('Bağlantının gittiği yer bulunamadı', 'Nothing was found behind this link'));
     },
 
     // A long video's set list: YouTube's own chapters, else the description, else the top
@@ -574,6 +596,33 @@
     async parseUntimedList({ text: t }) { return parseUntimedList(t); },
     async parseTlPage({ html }) { return parseTlPage(html); },
     async distributorOf({ text: t }) { return distributorOf(t); },
+
+    // Lengths ("4:25", "1:02:33") of videos whose cards came without one (e.g. YouTube
+    // Music's wide 16:9 shelves), read from their watch queue. One request per video,
+    // twenty at most; a video that couldn't be read is left out.
+    async videoDurations({ videoIds }) {
+      const out = {};
+      const ids = [...new Set((videoIds || []).filter(Boolean))].slice(0, 20);
+      await Promise.all(ids.map(async (videoId) => {
+        try {
+          const r = await api('next', { videoId, isAudioOnly: true });
+          let found = null;
+          (function walk(n) {
+            if (found || !n || typeof n !== 'object') return;
+            if (Array.isArray(n)) { n.forEach(walk); return; }
+            const p = n.playlistPanelVideoRenderer;
+            if (p && p.videoId === videoId) {
+              const l = text(p.lengthText);
+              if (l) found = l;
+              return;
+            }
+            for (const k in n) { if (!SKIP.has(k)) walk(n[k]); }
+          })(r.contents);
+          out[videoId] = found;
+        } catch (e) { /* left out: asked again next time */ }
+      }));
+      return out;
+    },
 
     // Who delivered each video to YouTube (see distributorOf), for telling an artist's own
     // releases from ones put under their name by someone else. One request per video,
@@ -769,9 +818,17 @@
       const main = extractSections(r).find((s) => s.items.some((i) => i.videoId));
       const items = main ? main.items.slice() : [];
       let token = main ? main.continuation : null;
+      if (!items.length) {
+        // Now and then the first answer has the list without its songs, only the token for
+        // them. (The list's own token: the page may suggest other songs, with theirs.)
+        const list = findKey(r, 'musicPlaylistShelfRenderer');
+        if (list) token = parseShelf('musicPlaylistShelfRenderer', list).continuation;
+      }
+      // False: a later page couldn't be read, so songs are missing.
+      let complete = true;
       for (let i = 0; i < 40 && token; i++) {
         let m;
-        try { m = await E.more({ token }); } catch (e) { break; }
+        try { m = await E.more({ token }); } catch (e) { complete = false; break; }
         if (!m.items.length) break;
         items.push(...m.items);
         token = m.continuation === token ? null : m.continuation;
@@ -780,6 +837,9 @@
         editable: editInfo(r).editable,
         title: header?.title || '',
         thumbnail: header?.thumbnail || null,
+        complete,
+        // No songs: what the answer was made of (names of its parts, no content), for the log.
+        shape: items.length ? null : partNames(r).join(','),
         tracks: items.filter((i) => i.videoId).map((i) => ({
           v: i.videoId, t: i.title, a: i.artists[0]?.name || (i.subtitle || '').split(' • ')[0] || '',
         })),
@@ -790,7 +850,7 @@
       const body = { title, description: description || '', privacyStatus: privacy || 'PRIVATE' };
       if (videoIds && videoIds.length) body.videoIds = videoIds;
       const r = await api('playlist/create', body);
-      if (!r.playlistId) throw new Error(uiTurkish ? 'Çalma listesi oluşturulamadı' : 'The playlist could not be created');
+      if (!r.playlistId) throw new Error(say('Çalma listesi oluşturulamadı', 'The playlist could not be created'));
       return r.playlistId;
     },
 
@@ -859,7 +919,7 @@
       if (!id && browseId && browseId.startsWith('VL')) id = browseId;
       // A podcast is kept by the playlist of its episodes ("MPSP" + its id).
       if (!id && browseId && browseId.startsWith('MPSP')) id = browseId.slice(4);
-      if (!id) throw new Error(uiTurkish ? 'Bu içeriğin çalma listesi bulunamadı' : 'No playlist was found for this item');
+      if (!id) throw new Error(say('Bu içeriğin çalma listesi bulunamadı', 'No playlist was found for this item'));
       await api(on ? 'like/like' : 'like/removelike', { target: { playlistId: plId(id) } });
       return true;
     },
@@ -906,7 +966,7 @@
   window.__ytmusic = {
     async call(name, argsJSON) {
       const fn = E[name];
-      if (!fn) throw new Error((uiTurkish ? 'Bilinmeyen komut: ' : 'Unknown command: ') + name);
+      if (!fn) throw new Error(say('Bilinmeyen komut: {0}', 'Unknown command: {0}', name));
       const res = await fn(argsJSON ? JSON.parse(argsJSON) : {});
       return JSON.stringify(res === undefined ? null : res);
     },

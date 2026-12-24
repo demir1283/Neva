@@ -4,6 +4,7 @@ import QuartzCore
 
 /// Whether the user is scrolling right now (a scroll-wheel or trackpad gesture, momentum
 /// included). Only a timestamp is kept per scroll event: nothing redraws because of it.
+@MainActor
 enum ScrollActivity {
     private static var lastEvent: TimeInterval = 0
     private static var monitor: Any?
@@ -11,6 +12,11 @@ enum ScrollActivity {
     /// A scroll event arrived in the last quarter of a second.
     static var isScrolling: Bool {
         ProcessInfo.processInfo.systemUptime - lastEvent < 0.25
+    }
+
+    /// Returns once nothing scrolls: for work on the main thread that can wait for it.
+    static func pause() async {
+        while isScrolling, !Task.isCancelled { try? await Task.sleep(nanoseconds: 100_000_000) }
     }
 
     static func start() {
@@ -57,6 +63,7 @@ extension View {
 
 /// Diagnostics only (`diagnosticLog`): counts the frames of each scroll gesture and how many
 /// came late, and writes one line per gesture to the log. Off otherwise (no display link).
+@MainActor
 final class FrameMonitor: NSObject {
     static let shared: FrameMonitor? = EngineLog.enabled ? FrameMonitor() : nil
 
@@ -79,6 +86,13 @@ final class FrameMonitor: NSObject {
         link?.isPaused = false
     }
 
+    private static var page: String {
+        let app = AppModel.shared
+        // The kind of page alone: a playlist's name and id stay out of the log.
+        let name = "\(app.section)".prefix { $0 != "(" }
+        return app.path.isEmpty ? String(name) : "\(name) içinde sayfa"
+    }
+
     @objc private func tick(_ l: CADisplayLink) {
         let now = l.timestamp
         let expected = max(l.duration, 1.0 / 120)
@@ -92,8 +106,9 @@ final class FrameMonitor: NSObject {
             l.isPaused = true
             active = false
             if frames > 10 {
-                EngineLog.write(String(format: "Kaydırma: %d kare, %d geç kare, en uzun %.0f ms (beklenen %.1f ms)",
-                                       frames, late, worst * 1000, expected * 1000))
+                let counts = String(format: "%d kare, %d geç kare, en uzun %.0f ms (beklenen %.1f ms)",
+                                    frames, late, worst * 1000, expected * 1000)
+                EngineLog.write("Kaydırma (\(Self.page)): \(counts)")
             }
         }
     }

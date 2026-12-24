@@ -4,12 +4,12 @@ import SwiftUI
 
 /// Provided by a playlist page the account owns (or "Beğenilen Müzikler"), so a track's
 /// menu can offer "remove" and "move" for that playlist.
-struct PlaylistEditContext {
+struct PlaylistEditContext: Sendable {
     let title: String
     let canMove: Bool
     let removeLabel: String
-    let remove: (MediaItem) -> Void
-    let move: (MediaItem, Int) -> Void
+    let remove: @MainActor @Sendable (MediaItem) -> Void
+    let move: @MainActor @Sendable (MediaItem, Int) -> Void
 }
 
 private struct PlaylistEditContextKey: EnvironmentKey {
@@ -111,9 +111,13 @@ struct AddToPlaylistSheet: View {
         }
         .frame(width: 440, height: 520)
         .task {
+            let account = app.engine.accountTask
             do {
-                options = try await app.engine.playlistOptions(for: song.videoId, title: song.title, artist: song.subtitle)
+                let found = try await app.engine.playlistOptions(for: song.videoId, title: song.title, artist: song.subtitle)
+                guard account.isCurrent else { return }
+                options = found
             } catch {
+                guard account.isCurrent else { return }
                 self.error = error.localizedDescription
             }
             loading = false
@@ -123,14 +127,17 @@ struct AddToPlaylistSheet: View {
     private func add(_ p: PlaylistOption) {
         guard busy == nil, !(p.contains || added.contains(p.playlistId)) else { return }
         busy = p.playlistId
-        Task {
+        app.engine.accountTask.start { account in
             do {
                 try await app.engine.addToPlaylist(p.playlistId, videoId: song.videoId)
+                guard account.isCurrent else { return }
                 added.insert(p.playlistId)
                 busy = nil
                 try? await Task.sleep(nanoseconds: 450_000_000)
+                guard account.isCurrent else { return }
                 dismiss()
             } catch {
+                guard account.isCurrent else { return }
                 busy = nil
                 self.error = error.localizedDescription
             }
@@ -181,8 +188,9 @@ private struct PlaylistOptionRow: View {
         }
         .buttonStyle(.plain)
         .disabled(isIn)
-        .onHover { hover = $0 }
+        .onHover { if hover != $0 { hover = $0 } }
         .help(isIn ? M.t("Bu şarkı zaten listede", "This song is already in the playlist") : M.t("Bu listeye ekle", "Add to this playlist"))
+        .accessibilityAddTraits(isIn ? .isSelected : [])
     }
 }
 
@@ -209,6 +217,7 @@ struct PlaylistEditorSheet: View {
         VStack(alignment: .leading, spacing: 16) {
             Text(isEdit ? M.t("Çalma listesini düzenle", "Edit playlist") : M.t("Yeni çalma listesi", "New playlist"))
                 .font(.system(size: 18, weight: .bold))
+                .accessibilityAddTraits(.isHeader)
 
             VStack(alignment: .leading, spacing: 6) {
                 Text(M.t("Ad", "Name")).font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
@@ -224,6 +233,7 @@ struct PlaylistEditorSheet: View {
                     .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.05)))
                     .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.12)))
                     .frame(height: 80)
+                    .accessibilityLabel(M.t("Açıklama", "Description"))
             }
             VStack(alignment: .leading, spacing: 6) {
                 Text(M.t("Gizlilik", "Privacy")).font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
@@ -234,6 +244,7 @@ struct PlaylistEditorSheet: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
+                .accessibilityLabel(M.t("Gizlilik", "Privacy"))
             }
 
             if let error {
@@ -277,20 +288,23 @@ struct PlaylistEditorSheet: View {
         let name = title.trimmingCharacters(in: .whitespaces)
         saving = true
         error = nil
-        Task {
+        app.engine.accountTask.start { account in
             do {
                 switch mode {
                 case .create(let first):
                     let id = try await app.engine.createPlaylist(title: name, description: details, privacy: privacy,
                                                                  videoIds: first.map { [$0] } ?? [])
+                    guard account.isCurrent else { return }
                     dismiss()
                     let target = BrowseTarget(browseId: "VL" + id, params: nil, kind: .playlist, title: name)
                     app.select(.playlist(target))
                 case .edit(let id, _, _, _):
                     try await app.engine.updatePlaylist(id, title: name, description: details, privacy: privacy)
+                    guard account.isCurrent else { return }
                     dismiss()
                 }
             } catch {
+                guard account.isCurrent else { return }
                 self.error = error.localizedDescription
             }
             saving = false
@@ -299,12 +313,14 @@ struct PlaylistEditorSheet: View {
 
     private func delete(_ id: String) {
         saving = true
-        Task {
+        app.engine.accountTask.start { account in
             do {
                 try await app.engine.deletePlaylist(id)
+                guard account.isCurrent else { return }
                 dismiss()
                 app.select(.library)
             } catch {
+                guard account.isCurrent else { return }
                 self.error = error.localizedDescription
             }
             saving = false

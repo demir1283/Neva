@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 
 /// Which YouTube channels are music channels (artists, labels, festivals: their videos are
-/// in YouTube's Music category), as the bell found out (PersonalHome.notificationItems).
+/// in YouTube's Music category), as the bell found out (HomeNotifications.notificationItems).
 /// Kept in the app's settings for a week, so a start doesn't look the same 40 channels up
 /// again. Only a channel id, yes or no, and when it was checked: no titles, nothing played.
 /// At most 300 channels; another account starts empty (the account is kept only as a
@@ -64,8 +64,14 @@ struct MusicChannels {
         return SHA256.hash(data: Data(handle.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    /// What was kept for `owner` (empty for another account, or none known).
-    static func load(for owner: String, from defaults: UserDefaults = .standard, at now: Date = Date()) -> MusicChannels {
+    static func savedOwner(in defaults: UserDefaults) -> String? {
+        guard let data = defaults.data(forKey: defaultsKey) else { return nil }
+        return (try? JSONDecoder().decode(Stored.self, from: data))?.owner
+    }
+
+    /// Only a recognized channel may reuse classifications across sessions.
+    static func load(for scope: AccountScope, from defaults: UserDefaults = .standard, at now: Date = Date()) -> MusicChannels {
+        guard case let .member(owner) = scope else { return MusicChannels() }
         guard !owner.isEmpty, let data = defaults.data(forKey: defaultsKey),
               let stored = try? JSONDecoder().decode(Stored.self, from: data), stored.owner == owner else {
             return MusicChannels(owner: owner)

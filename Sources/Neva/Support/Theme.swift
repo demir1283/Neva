@@ -176,17 +176,22 @@ extension View {
     /// A picture card's drop shadow, cast by a plain shape of the same outline behind it
     /// rather than by the picture: it looks the same, but isn't redrawn while the cover
     /// loads, fades in or scrolls by (a shadow taken from the picture is, every frame).
+    /// None at all with `opacity` 0: cards have theirs only under the pointer.
     func cardShadow(cornerRadius: CGFloat, circle: Bool = false, opacity: Double, radius: CGFloat, y: CGFloat = 0) -> some View {
         background {
-            let fill = Color(nsColor: .windowBackgroundColor)
-            Group {
-                if circle {
-                    Circle().fill(fill)
-                } else {
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).fill(fill)
+            if opacity > 0 {
+                let fill = Color(nsColor: .windowBackgroundColor)
+                Group {
+                    if circle {
+                        Circle().fill(fill)
+                    } else {
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).fill(fill)
+                    }
                 }
+                .shadow(color: .black.opacity(opacity), radius: radius, y: y)
+                .allowsHitTesting(false)
+                .transition(.opacity)
             }
-            .shadow(color: .black.opacity(opacity), radius: radius, y: y)
         }
     }
 }

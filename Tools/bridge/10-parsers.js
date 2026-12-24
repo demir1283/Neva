@@ -169,9 +169,15 @@
     return it;
   }
 
-  // A play / view count's words, in either language: "4,3 Mn dinlenme", "12 B görüntüleme".
-  const PLAYS = /\d.*(dinlenme|görüntüleme|izlenme|\bplays?\b|\bviews?\b)/i;
-  const playNumber = (t) => t.replace(/\s*(dinlenme|görüntüleme|izlenme|plays?|views?)\s*$/i, '').trim();
+  // A play / view count's words, in the app's languages: "4,3 Mn dinlenme", "12 B görüntüleme",
+  // "3 M de vues", "1,2 тыс. просмотров", "12万 回再生", "조회수 1.2만회".
+  const COUNT_WORDS = 'dinlenme|görüntüleme|izlenme|plays?|views?|aufrufe?|wiedergaben?|visualizaciones|visualización|vistas?'
+    + '|reproducciones|reproducción|vues?|lectures?|écoutes?|visualizzazion[ei]|riproduzion[ei]|visualizações|visualização'
+    + '|reproduções|reprodução|просмотр(?:а|ов)?|прослушивани[йея]|воспроизведени[йея]';
+  const CJK_COUNT = '回?(?:再生|視聴)|회(?: (?:재생|시청))?';
+  const PLAYS = new RegExp(`\\d.*(?:(?<![\\p{L}])(?:${COUNT_WORDS})(?![\\p{L}])|(?:${CJK_COUNT}))|^(?:조회수|재생수?)\\s*\\d`, 'iu');
+  const playNumber = (t) => t.replace(/^\s*(?:조회수|재생수?)\s*/, '')
+    .replace(new RegExp(`\\s*(?:(?:de|di) )?(?:${COUNT_WORDS}|${CJK_COUNT})\\s*$`, 'iu'), '').trim();
 
   function parseNavButton(r) {
     const be = r.clickCommand?.browseEndpoint;
@@ -369,6 +375,7 @@
       // A podcast's header can come without its cover; the page's microformat has it.
       thumbnail: style === 'artist' ? bestThumb(h.thumbnail || h.foregroundThumbnail, 1200)
         : (bestThumb(h.thumbnail, 800) || bestThumb(findKey(resp, 'microformatDataRenderer')?.thumbnail, 800)),
+      portrait: style === 'artist' && !bestThumb(h.thumbnail) ? true : null,
       strapThumb: bestThumb(h.straplineThumbnail, 96),
       subscribers: text(sub?.longSubscriberCountText) || text(sub?.subscriberCountText) || text(h.monthlyListenerCount) || '',
       play: btns.PLAY_ARROW || null,

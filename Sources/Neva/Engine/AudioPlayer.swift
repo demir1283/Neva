@@ -23,6 +23,30 @@ import AVFoundation
 final class AudioPlayer {
     private var player = AVPlayer()
     private var timeObserver: Any?
+    private var measurement: PlaybackMetrics.Attempt?
+    private var progressObserver: Any?
+
+    private func endMeasurement(_ outcome: PlaybackMetrics.Outcome = .cancelled) {
+        measurement?.finish(outcome)
+        measurement = nil
+        if let progressObserver { player.removeTimeObserver(progressObserver) }
+        progressObserver = nil
+    }
+
+    /// Observe one media-time boundary on the incoming player, including after a standby swap.
+    private func measureProgress(from start: Double) {
+        guard let attempt = measurement else { return }
+        if player.currentItem?.status == .readyToPlay { attempt.mark(.ready) }
+        let target = CMTime(seconds: start + 0.020, preferredTimescale: 600)
+        progressObserver = player.addBoundaryTimeObserver(forTimes: [NSValue(time: target)], queue: .main) {
+            [weak self, weak attempt] in
+            Task { @MainActor in
+                guard let self, let attempt, self.measurement === attempt else { return }
+                attempt.mark(.progress)
+                if attempt.finished { self.endMeasurement() }
+            }
+        }
+    }
     private var controlObserver: NSKeyValueObservation?
     private var statusObserver: NSKeyValueObservation?
     private var endObserver: NSObjectProtocol?
@@ -44,13 +68,18 @@ final class AudioPlayer {
     var onTime: ((Double) -> Void)?
     var onState: ((_ playing: Bool, _ buffering: Bool) -> Void)?
     var onEnded: (() -> Void)?
-    var onFailed: ((String) -> Void)?
+    var onFailed: ((NSError?) -> Void)?
     /// The playing song is `crossfade` seconds from its end and the next one is ready: the
     /// engine may start it now with `load(…, crossfade:)`.
     var onCrossfade: (() -> Void)?
 
     /// Seconds the songs overlap (0: off). Set by the engine from the setting.
-    var crossfade: Double = 0
+    var crossfade: Double = 0 {
+        didSet {
+            if oldValue != crossfade { updateCrossfadeBoundary() }
+        }
+    }
+    private var crossfadeObserver: Any?
     /// The current song has already offered its crossfade (once per song, again after a
     /// seek back).
     private var crossfadeOffered = false
@@ -159,7 +188,7 @@ final class AudioPlayer {
     // MARK: Soft start and stop
 
     /// How long playing, pausing and changing songs take to come in or go out.
-    static let softSeconds: Double = 0.4
+    nonisolated static let softSeconds: Double = 0.4
     private static let softSteps = 16
 
     /// The playing song's own fade in and out (0…1), and the one under way.
@@ -231,7 +260,8 @@ final class AudioPlayer {
     private func release(_ old: AVPlayer) {
         let id = ObjectIdentifier(old)
         guard fading[id] == nil else { return }
-        guard old.timeControlStatus != .paused, old.volume > 0.001 else {
+        // Muted players have no audible tail. Release the item and its buffer now.
+        guard !old.isMuted, old.timeControlStatus != .paused, old.volume > 0.001 else {
             Self.stopNow(old)
             return
         }
@@ -254,6 +284,14 @@ final class AudioPlayer {
         } else {
             fading[id] = f
         }
+    }
+
+    private func stopFadingPlayers() {
+        for tail in fading.values {
+            tail.timer?.invalidate()
+            Self.stopNow(tail.player)
+        }
+        fading.removeAll()
     }
 
     private static func stopNow(_ p: AVPlayer) {
@@ -281,22 +319,35 @@ final class AudioPlayer {
     private var outgoingGain: Float = 1
     private var mix: Float = 1
     private var mixTimer: Timer?
-    private var mixStep = 0
-    private var mixSteps = 1
+    private var mixStart = ContinuousClock.now
+    private var mixDuration: Double = 0
     private static let mixRate: Double = 20   // volume steps per second
 
     /// Equal-power curve: the sum of the two songs' power stays the same through the
     /// change, so the sound doesn't dip in the middle.
     nonisolated static func crossfadeCurve(_ t: Float) -> (incoming: Float, outgoing: Float) {
-        let x = min(1, max(0, t)) * .pi / 2
+        if t <= 0 { return (0, 1) }
+        if t >= 1 { return (1, 0) }
+        let x = t * .pi / 2
         return (sin(x), cos(x))
+    }
+
+    /// The standby player may become ready after the nominal transition point.
+    /// Leave very short tails to the normal end-of-item path.
+    nonisolated static func overlap(duration: Double, position: Double, requested: Double) -> Double? {
+        guard duration.isFinite, position.isFinite, requested > 0, duration > requested * 3,
+              position >= duration - requested, duration - position >= softSeconds else { return nil }
+        return min(requested, duration - position)
     }
 
     /// The next song is ready and loaded enough to start now.
     private var nextIsReady: Bool {
         guard let item = standby?.player.currentItem, item.status == .readyToPlay else { return false }
         let needed = min(crossfade, Self.standbySeconds) - 1
-        return item.loadedTimeRanges.contains { $0.timeRangeValue.end.seconds >= needed }
+        return item.loadedTimeRanges.contains {
+            let range = $0.timeRangeValue
+            return range.start.seconds <= 0.05 && range.end.seconds >= needed
+        }
     }
 
     /// The address of the prepared next song, if one is waiting.
@@ -306,29 +357,40 @@ final class AudioPlayer {
         outgoing = old
         outgoingGain = oldGain
         mix = 0
-        mixStep = 0
-        mixSteps = max(1, Int(seconds * Self.mixRate))
-        mixTimer = Self.repeating(1 / Self.mixRate) { [weak self] _ in
-            MainActor.assumeIsolated { self?.mixTick() }
+        mixStart = .now
+        mixDuration = seconds
+        mixTimer = Self.repeating(1 / Self.mixRate) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self else { timer.invalidate(); return }
+                self.mixTick()
+            }
         }
         EngineLog.write(String(format: "Geçiş: %.0f sn", seconds))
     }
 
+    // A busy main run loop can coalesce timer callbacks. Never extend the fade
+    // by the time lost to skipped callbacks.
+    nonisolated static func mixProgress(elapsed: Duration, duration: Double) -> Float {
+        guard duration > 0 else { return 1 }
+        let parts = elapsed.components
+        let seconds = Double(parts.seconds) + Double(parts.attoseconds) / 1e18
+        return Float(min(1, max(0, seconds / duration)))
+    }
+
     private func mixTick() {
-        mixStep += 1
-        mix = Float(mixStep) / Float(mixSteps)
+        mix = Self.mixProgress(elapsed: mixStart.duration(to: .now), duration: mixDuration)
         applyVolume()
-        if mixStep >= mixSteps { endCrossfade() }
+        if mix >= 1 { endCrossfade() }
     }
 
     /// Lets the old song go: at the end of the crossfade, or (fading out quickly) when the
     /// listener pauses, seeks or plays something else.
-    private func endCrossfade() {
+    private func endCrossfade(immediately: Bool = false) {
         mixTimer?.invalidate()
         mixTimer = nil
         if let old = outgoing {
             outgoing = nil
-            release(old)
+            if immediately { Self.stopNow(old) } else { release(old) }
         }
         if mix != 1 {
             mix = 1
@@ -341,6 +403,7 @@ final class AudioPlayer {
         set {
             player.isMuted = newValue
             outgoing?.isMuted = newValue
+            if newValue { stopFadingPlayers() }
         }
     }
 
@@ -397,9 +460,13 @@ final class AudioPlayer {
     private func attachPlayerObservers() {
         timeObserver = player.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main
-        ) { [weak self] time in
+        ) { [weak self, weak observed = player] time in
             let s = time.seconds
-            Task { @MainActor [weak self] in self?.tick(s) }
+            Task { @MainActor [weak self, weak observed] in
+                // A tick from the outgoing player may already be queued at takeover.
+                guard let self, self.player === observed else { return }
+                self.tick(s)
+            }
         }
         controlObserver = player.observe(\.timeControlStatus) { [weak self] _, _ in
             Task { @MainActor [weak self] in self?.stateChanged() }
@@ -447,7 +514,10 @@ final class AudioPlayer {
     /// out over that many seconds (when the next song isn't the prepared one, the change is
     /// immediate as usual).
     func load(url: URL, headers: [String: String], duration: Double, autoplay: Bool, startAt: Double = 0,
-              gain: Float = 1, crossfade: Double = 0) {
+              gain: Float = 1, crossfade: Double = 0, attempt: PlaybackMetrics.Attempt? = nil) {
+        endMeasurement()
+        measurement = attempt
+        attempt?.mark(.load)
         endCrossfade()
         // The song before ended by itself: the change is as it is. Otherwise it was cut
         // short: it fades out, and this one comes in.
@@ -466,12 +536,15 @@ final class AudioPlayer {
         clearItemObservers()
         finished = false
         crossfadeOffered = false
+        let overlap = crossfade > 0
+            ? Self.overlap(duration: knownDuration, position: currentTime, requested: crossfade) : nil
         knownDuration = duration
         // The next song was prepared: its player takes over with the opening already loaded.
         if let s = standby, s.url == url, startAt <= 1, let item = s.player.currentItem, item.status != .failed {
             standby = nil
+            attempt?.prepared = true
             takeOver(s.player, item: item, autoplay: autoplay, gain: gain,
-                     crossfade: crossfade, previousGain: previousGain, soft: !natural)
+                     crossfade: overlap ?? 0, previousGain: previousGain, soft: !natural)
             return
         }
         discardNext()
@@ -490,6 +563,7 @@ final class AudioPlayer {
         setGain(gain, smoothly: false)
         comeIn(softly: !natural && autoplay)
         observe(item)
+        measureProgress(from: startAt > 1 ? startAt : 0)
         if startAt > 1 {
             pendingStart = (startAt, autoplay)
             starting = autoplay
@@ -516,6 +590,7 @@ final class AudioPlayer {
         item.preferredForwardBufferDuration = Self.playingSeconds
         pendingStart = nil
         observe(item)
+        measureProgress(from: 0)
         if autoplay { player.play() }
         stateChanged()
     }
@@ -531,10 +606,11 @@ final class AudioPlayer {
     private func observe(_ item: AVPlayerItem) {
         let id = ObjectIdentifier(item)
         currentID = id
+        updateCrossfadeBoundary()
         statusObserver = item.observe(\.status) { [weak self] item, _ in
             let status = item.status
-            let message = item.error?.localizedDescription ?? M.t("Çalınamadı", "Couldn't play")
-            Task { @MainActor [weak self] in self?.statusChanged(id, status, message) }
+            let error = item.error as NSError?
+            Task { @MainActor [weak self] in self?.statusChanged(id, status, error) }
         }
         endObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
@@ -544,19 +620,20 @@ final class AudioPlayer {
         failObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main
         ) { [weak self] note in
-            let message = (note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError)?.localizedDescription ?? M.t("Çalınamadı", "Couldn't play")
-            Task { @MainActor [weak self] in self?.failed(id, message) }
+            let error = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError
+            Task { @MainActor [weak self] in self?.failed(id, error) }
         }
     }
 
-    private func statusChanged(_ id: ObjectIdentifier, _ status: AVPlayerItem.Status, _ message: String) {
+    private func statusChanged(_ id: ObjectIdentifier, _ status: AVPlayerItem.Status, _ error: NSError?) {
         guard id == currentID else { return }
+        if status == .readyToPlay { measurement?.mark(.ready) }
         if status == .readyToPlay, let t = loadedAt {
             EngineLog.write(String(format: "Oynatıcı: öğe hazır (+%.1f sn)", Date().timeIntervalSince(t)))
         }
         if status == .failed {
             starting = false
-            failed(id, message)
+            failed(id, error)
         } else if status == .readyToPlay, let p = pendingStart {
             pendingStart = nil
             player.seek(to: CMTime(seconds: p.seek, preferredTimescale: 600),
@@ -587,6 +664,7 @@ final class AudioPlayer {
 
     /// Pauses after fading out; `done` follows the pause (quitting waits for it).
     func pause(then done: (() -> Void)? = nil) {
+        endMeasurement()
         endCrossfade()
         easeInOnStart = false
         starting = false
@@ -605,6 +683,7 @@ final class AudioPlayer {
     }
 
     func seek(to seconds: Double) {
+        endMeasurement()
         endCrossfade()
         finished = false
         crossfadeOffered = false
@@ -612,18 +691,57 @@ final class AudioPlayer {
     }
 
     func stop() {
-        endCrossfade()
+        endMeasurement()
         cancelEase()
+        gainRamp?.invalidate()
+        gainRamp = nil
         easeInOnStart = false
         starting = false
+        pendingStart = nil
+        loadedAt = nil
         discardNext()
         clearItemObservers()
         currentID = nil
-        player.pause()
-        player.replaceCurrentItem(with: nil)
+        Self.stopNow(player)
+        // A full stop (including account reset) must not leave the old side
+        // of a crossfade playing or schedule a new release timer for it.
+        endCrossfade(immediately: true)
+        stopFadingPlayers()
+        cancelFade()
+    }
+
+    private func removeCrossfadeBoundary() {
+        if let crossfadeObserver { player.removeTimeObserver(crossfadeObserver) }
+        crossfadeObserver = nil
+    }
+
+    /// The boundary follows media time across pauses and seeks. The periodic
+    /// callback below remains the fallback for a late buffer or a skipped boundary.
+    private func updateCrossfadeBoundary() {
+        removeCrossfadeBoundary()
+        guard let id = currentID, crossfade > 0, knownDuration.isFinite,
+              knownDuration > crossfade * 3 else { return }
+        let target = CMTime(seconds: knownDuration - crossfade, preferredTimescale: 60_000)
+        crossfadeObserver = player.addBoundaryTimeObserver(forTimes: [NSValue(time: target)], queue: .main) {
+            [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.currentID == id else { return }
+                self.offerCrossfade()
+            }
+        }
+    }
+
+    private func offerCrossfade() {
+        guard !finished, !crossfadeOffered, outgoing == nil,
+              player.timeControlStatus == .playing,
+              Self.overlap(duration: knownDuration, position: currentTime, requested: crossfade) != nil,
+              nextIsReady else { return }
+        crossfadeOffered = true
+        onCrossfade?()
     }
 
     private func clearItemObservers() {
+        removeCrossfadeBoundary()
         statusObserver?.invalidate()
         statusObserver = nil
         if let o = endObserver { NotificationCenter.default.removeObserver(o) }
@@ -636,11 +754,7 @@ final class AudioPlayer {
         guard seconds.isFinite, currentID != nil else { return }
         onTime?(seconds)
         // Near the end, with the next song ready: offer the crossfade (once).
-        if crossfade > 0, !crossfadeOffered, knownDuration > crossfade * 3,
-           seconds >= knownDuration - crossfade, outgoing == nil, nextIsReady {
-            crossfadeOffered = true
-            onCrossfade?()
-        }
+        if crossfade > 0, seconds >= knownDuration - crossfade { offerCrossfade() }
         // Some streams report a longer duration than the real one: end on the known length.
         if knownDuration > 1, seconds >= knownDuration - 0.05, let id = currentID { finish(id) }
     }
@@ -648,6 +762,11 @@ final class AudioPlayer {
     private func stateChanged() {
         guard currentID != nil else { return }
         let status = player.timeControlStatus
+        if status == .playing, let measurement {
+            if player.currentItem?.status == .readyToPlay { measurement.mark(.ready) }
+            measurement.mark(.playing)
+            if measurement.finished { endMeasurement() }
+        }
         if let t = loadedAt {
             if status == .waitingToPlayAtSpecifiedRate {
                 let why = (player.reasonForWaitingToPlay?.rawValue ?? "?").replacingOccurrences(of: "AVPlayerWaiting", with: "")
@@ -685,12 +804,16 @@ final class AudioPlayer {
 
     private func finish(_ id: ObjectIdentifier) {
         guard id == currentID, !finished else { return }
+        endMeasurement()
         finished = true
         onEnded?()
     }
 
-    private func failed(_ id: ObjectIdentifier, _ message: String) {
-        guard id == currentID else { return }
-        onFailed?(message)
+    private func failed(_ id: ObjectIdentifier, _ error: NSError?) {
+        guard id == currentID, !finished else { return }
+        // Both KVO and the end notification may report the same failure.
+        currentID = nil
+        endMeasurement(.failed)
+        onFailed?(error ?? player.currentItem?.error as NSError?)
     }
 }

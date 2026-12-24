@@ -27,6 +27,7 @@ struct MainWindow: View {
                     // opaque window-coloured background behind pushed pages, which hid the
                     // moving background (and the toolbar strip) on artist / album pages.
                     PageStack(section: app.section, path: app.path)
+                    .id(engine.accountEpoch)
                     .background(ContentBackground())
                     .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                     .padding(.top, 4)
@@ -45,6 +46,7 @@ struct MainWindow: View {
                                 Image(systemName: "chevron.left")
                             }
                             .help(M.t("Geri (⌘[)", "Back (⌘[)"))
+                            .accessibilityLabel(M.t("Geri", "Back"))
                         }
                     }
                     ToolbarItem(placement: .principal) {
@@ -57,22 +59,23 @@ struct MainWindow: View {
                         .help(Inbox.shared.unseen > 0
                               ? M.t("Bildirimler: \(Inbox.shared.unseen) yeni", "Notifications: \(Inbox.shared.unseen) new")
                               : M.t("Bildirimler", "Notifications"))
+                        .accessibilityLabel(Inbox.shared.unseen > 0
+                              ? M.t("Bildirimler: \(Inbox.shared.unseen) yeni", "Notifications: \(Inbox.shared.unseen) new")
+                              : M.t("Bildirimler", "Notifications"))
+                        .accessibilityAddTraits(app.showInbox ? .isSelected : [])
                     }
                     ToolbarItem(placement: .primaryAction) {
                         Button { app.togglePanel() } label: {
                             Image(systemName: "sidebar.right")
                         }
                         .help(app.isPanelVisible ? M.t("Sözleri ve sırayı gizle (⌥⌘P)", "Hide lyrics and queue (⌥⌘P)") : M.t("Sözleri ve sırayı göster (⌥⌘P)", "Show lyrics and queue (⌥⌘P)"))
+                        .accessibilityLabel(app.isPanelVisible ? M.t("Sözleri ve sırayı gizle", "Hide lyrics and queue") : M.t("Sözleri ve sırayı göster", "Show lyrics and queue"))
+                        .accessibilityAddTraits(app.isPanelVisible ? .isSelected : [])
                     }
                 }
 
                 if app.isPanelVisible {
                     SidePanel()
-                        .frame(width: density.sidePanel)
-                        .padding(.top, 4)
-                        .padding(.trailing, density.gutter)
-                        .padding(.bottom, density.gutter)
-                        .background(AmbientField(strength: Self.paneStrength).ignoresSafeArea())
                         .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
             }
@@ -94,9 +97,28 @@ struct MainWindow: View {
                     .zIndex(5)
             }
 
-            if !engine.booted && engine.loadError != nil {
+            if engine.loadError != nil {
                 BootOverlay().zIndex(3)
             }
+        }
+        .onChange(of: engine.accountEpoch) { _, _ in
+            SearchSuggestionModel.shared.resetAccount()
+            SuggestionPanel.shared.hide()
+            app.select(.home)
+            app.showInbox = false
+            app.showSettings = false
+            app.addToPlaylistTarget = nil
+            app.playlistEditor = nil
+            app.searchQuery = ""
+        }
+        .alert(M.t("Bu eski kayıtlar senin mi?", "Are these earlier records yours?"), isPresented: $engine.asksAboutLegacyData) {
+            Button(M.t("Evet, Bu Hesaba Ekle", "Yes, Add to This Account")) { app.claimLegacyData() }
+            Button(M.t("Hayır", "No")) { engine.declineLegacyData() }
+            Button(M.t("Sonra Sor", "Ask Later"), role: .cancel) {}
+        } message: {
+            let name = engine.account?.handle ?? ""
+            Text(M.t("Bu Mac’te Neva’nın önceki sürümünden kalan, gizlediğin içerikler var, ama hangi hesaba ait oldukları kayıtlı değil. İstersen \(name) hesabına eklenir. “Hayır” dersen silinmez, yalnızca bu hesapta kullanılmaz.",
+                     "Hidden content from an earlier version of Neva is on this Mac, without a note of whose it is. It can be added to \(name). “No” deletes nothing; it just isn’t used for this account."))
         }
         .sheet(item: $engine.webSheet) { kind in
             WebSheet(kind: kind)
@@ -168,6 +190,7 @@ struct ToolbarSearchField: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(M.t("Aramayı temizle", "Clear search"))
             }
         }
         .padding(.horizontal, 12)
@@ -175,7 +198,7 @@ struct ToolbarSearchField: View {
         .frame(height: 30)
         .searchCapsule(active: active, hover: hover)
         .contentShape(Capsule())
-        .onHover { hover = $0 }
+        .onHover { if hover != $0 { hover = $0 } }
         .onTapGesture { focused = true }
         .onChange(of: app.searchQuery) { _, q in
             // One line only: a line break (⌥↩, ⌃↩ or pasted text) becomes a space.
@@ -194,6 +217,10 @@ struct ToolbarSearchField: View {
                 app.showSearchResults()
             }
             SearchSuggestionModel.shared.update(q, engine: app.engine)
+        }
+        .onChange(of: app.engine.accountEpoch) { _, _ in
+            openingLink = false
+            linkError = nil
         }
         .onChange(of: app.searchFocusToken) { _, _ in focused = true }
         .onChange(of: focused) { _, _ in showSuggestions() }
@@ -244,8 +271,9 @@ struct ToolbarSearchField: View {
         guard !openingLink else { return }
         let text = app.searchQuery
         openingLink = true
-        Task {
+        app.engine.accountTask.start { account in
             let problem = await app.openLink(text)
+            guard account.isCurrent else { return }
             openingLink = false
             if let problem {
                 withAnimation(.soft) { linkError = problem }
@@ -300,8 +328,6 @@ struct RootPage: View {
                 if let t = item.browseTarget { CollectionView(target: t) }
             case .newReleases:
                 NewReleasesView()
-            case .summary:
-                ListeningSummaryView()
             default:
                 if let t = item.browseTarget { BrowsePageView(target: t) }
             }

@@ -32,7 +32,7 @@ struct CrossfadeButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(PressScaleStyle())
-        .onHover { hover = $0 }
+        .onHover { if hover != $0 { hover = $0 } }
         .help(on ? M.t("Şarkılar arası geçiş: \(seconds) sn", "Crossfade: \(seconds) s")
                  : M.t("Şarkılar arası geçiş kapalı", "Crossfade off"))
         .accessibilityLabel(M.t("Şarkılar arası geçiş", "Crossfade"))
@@ -66,6 +66,7 @@ private struct CrossfadePanel: View {
                     .foregroundStyle(Color.brand)
                 Text(M.t("Şarkılar arası geçiş", "Crossfade"))
                     .font(.system(size: 13, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
             }
             .padding(.horizontal, 8)
             Text(status)

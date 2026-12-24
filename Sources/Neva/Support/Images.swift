@@ -1,92 +1,167 @@
 import SwiftUI
 import AppKit
 import ImageIO
-import os
+import CoreImage
 
-/// Downloads images and keeps them in memory while the app runs (64 MB in all), so a cover
-/// scrolled past or seen on another page shows again without being downloaded again.
-/// Nothing goes to disk; the memory is let go under memory pressure and when the app quits.
-///
-/// Two layers: the downloaded files as they came (small: a cover is tens of KB, so a few
-/// hundred fit in 24 MB) and the decoded, shrunk pictures (large: a card is half a MB, so
-/// 40 MB holds only the most recent ones). A cover dropped from the second is decoded again
-/// from the first in a few milliseconds, off the main thread, instead of downloaded.
-final class ImageLoader: Sendable {
+/// Only size changes on known square thumbnail URLs can share pixels.
+/// Preserve the host, crop, format and other transforms. Never rewrite a
+/// query string, or use a smaller source to satisfy a larger one.
+struct ArtworkSource {
+    let url: String
+    let key: String
+    let size: Int
+    let fallback: String?
+
+    init(_ url: String) {
+        self.url = url
+        guard let eq = url.lastIndex(of: "="), !url.contains("?"), !url.contains("#"),
+              let host = URL(string: url)?.host?.lowercased(),
+              ["googleusercontent.com", "ggpht.com"].contains(where: { host == $0 || host.hasSuffix("." + $0) }),
+              let slash = url.lastIndex(of: "/"), eq > slash,
+              let prefix = url[url.index(after: eq)...].first, prefix == "s" || prefix == "w" else {
+            key = url
+            size = 0
+            fallback = nil
+            return
+        }
+        let base = String(url[..<eq])
+        fallback = base
+        let parts = url[url.index(after: eq)...].split(separator: "-", omittingEmptySubsequences: false)
+        let digits = parts[0].dropFirst()
+        let square = prefix == "s" || (parts.count >= 2 && parts[1] == "h" + digits)
+        guard square, let pixels = Int(digits), pixels > 0 else {
+            key = url
+            size = 0
+            return
+        }
+        size = pixels
+        let suffix = parts.dropFirst(prefix == "s" ? 1 : 2).joined(separator: "-")
+        key = "square:\(base)=\(prefix)-\(suffix)"
+    }
+}
+
+@MainActor
+final class ImageLoader {
     static let shared = ImageLoader()
-
-    private let session: URLSession
-
-    /// One picture per address: the largest size asked for so far.
-    fileprivate final class Cached {
-        let image: NSImage
-        /// The size it was decoded for (an original smaller than that comes out smaller).
-        let asked: Int
-        init(_ image: NSImage, asked: Int) { self.image = image; self.asked = asked }
-    }
-
-    /// The two caches. NSCache is safe to use from any thread (Apple's documentation), but
-    /// isn't marked Sendable, nor are the pictures in it: this small holder is the one
-    /// place that vouches for them, so the loader itself is checked by the compiler.
-    fileprivate final class Memory: @unchecked Sendable {
-        let pictures: NSCache<NSString, Cached> = {
-            let c = NSCache<NSString, Cached>()
-            c.totalCostLimit = 40 * 1024 * 1024
-            return c
-        }()
-        let files: NSCache<NSString, NSData> = {
-            let c = NSCache<NSString, NSData>()
-            c.totalCostLimit = 24 * 1024 * 1024
-            return c
-        }()
-    }
-    private let memory = Memory()
-
-    /// Downloads under way, by address: a second caller for the same picture waits for the
-    /// first download instead of starting another (a cover shown in two rows at once).
-    private let inflight = OSAllocatedUnfairLock<[String: Task<Data?, Never>]>(initialState: [:])
-
-    private init() {
+    private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.httpCookieStorage = nil
-        session = URLSession(configuration: config)
+        return URLSession(configuration: config)
+    }()
+
+    private struct File {
+        let data: Data
+        let size: Int
     }
 
-    /// The decoded picture already in memory, if it is sharp enough for `maxPixel`.
-    func cached(_ url: String, maxPixel: Int = 0) -> NSImage? {
-        guard let c = memory.pictures.object(forKey: url as NSString) else { return nil }
-        return c.asked * 5 >= maxPixel * 4 ? c.image : nil
-    }
+    private struct Picture {
+        let image: NSImage
+        let size: Int
+        let asked: Int
 
-    /// In memory in either form: it shows without a download (and without a fade).
-    func isKept(_ url: String) -> Bool {
-        memory.pictures.object(forKey: url as NSString) != nil || memory.files.object(forKey: url as NSString) != nil
-    }
-
-    private func remember(_ image: NSImage, url: String, asked: Int) {
-        if let old = memory.pictures.object(forKey: url as NSString), old.asked >= asked { return }
-        let px = image.representations.first.map { $0.pixelsWide * $0.pixelsHigh } ?? Int(image.size.width * image.size.height)
-        memory.pictures.setObject(Cached(image, asked: asked), forKey: url as NSString, cost: max(1, px) * 4)
-    }
-
-    /// `maxPixel`: the longest side the image is shown at, in pixels. The picture is
-    /// decoded straight to that size (Apple's image guidance), so a 1200-pixel cover
-    /// shown as a small thumbnail doesn't keep megabytes of pixels in memory.
-    func load(_ url: String, maxPixel: Int = 720) async -> NSImage? {
-        if let img = cached(url, maxPixel: maxPixel) { return img }
-        if let kept = memory.files.object(forKey: url as NSString), let img = Self.decode(kept as Data, maxPixel: maxPixel) {
-            remember(img, url: url, asked: maxPixel)
-            return img
+        func fits(_ source: ArtworkSource, _ pixels: Int) -> Bool {
+            size >= source.size && asked * 5 >= pixels * 4
         }
-        guard let data = await fetch(url), let img = Self.decode(data, maxPixel: maxPixel) else { return nil }
-        memory.files.setObject(data as NSData, forKey: url as NSString, cost: data.count)
-        remember(img, url: url, asked: maxPixel)
-        return img
     }
 
-    /// Decodes (and shrinks) in the background, so the main thread never decodes images.
-    private static func decode(_ data: Data, maxPixel: Int) -> NSImage? {
+    private let files = LRUCache<File>(limit: 2048, costLimit: 24 * 1024 * 1024)
+    private let pictures = LRUCache<Picture>(limit: 1024, costLimit: 40 * 1024 * 1024)
+    private var generation = 0
+    private let reads = SharedReads<String, Picture?>()
+    private struct Demand {
+        let source: ArtworkSource
+        let pixels: Int
+    }
+    private var demands: [String: [UUID: Demand]] = [:]
+    private let fetch: @MainActor (String) async -> Data?
+
+    init(fetch: (@MainActor (String) async -> Data?)? = nil) {
+        self.fetch = fetch ?? { await Self.download($0) }
+    }
+
+    func clear() {
+        reads.cancelAll()
+        demands.removeAll()
+        purgeCachedImages()
+    }
+
+    /// Keep visible requests running but never repopulate from pre-purge work.
+    func purgeCachedImages() {
+        generation += 1
+        files.trim(to: 0)
+        pictures.trim(to: 0)
+    }
+
+    func cached(_ url: String, maxPixel: Int = 0) -> NSImage? {
+        let source = ArtworkSource(url)
+        guard let picture = pictures.value(for: source.key), picture.fits(source, maxPixel) else { return nil }
+        return picture.image
+    }
+
+    func isKept(_ url: String) -> Bool {
+        let source = ArtworkSource(url)
+        return (pictures.value(for: source.key)?.size ?? -1) >= source.size ||
+            (files.value(for: source.key)?.size ?? -1) >= source.size
+    }
+
+    func load(_ url: String, maxPixel: Int = 720) async -> NSImage? {
+        guard !Task.isCancelled else { return nil }
+        let source = ArtworkSource(url)
+        let pixels = min(1600, max(32, maxPixel))
+        let key = source.key
+        if let picture = pictures.value(for: key), picture.fits(source, pixels) { return picture.image }
+        let id = UUID()
+        demands[key, default: [:]][id] = Demand(source: source, pixels: pixels)
+        defer {
+            demands[key]?[id] = nil
+            if demands[key]?.isEmpty == true { demands[key] = nil }
+        }
+        // A larger request arriving during decoding may need one more pass
+        // using the downloaded bytes. Other waiters share that pass too.
+        while !Task.isCancelled {
+            guard let picture = try? await reads.value(for: key, { [self] in
+                await prepare(key)
+            }), demands[key]?[id] != nil else { return nil }
+            if picture.fits(source, pixels) { return picture.image }
+        }
+        return nil
+    }
+
+    private func prepare(_ key: String) async -> Picture? {
+        let start = generation
+        guard let source = demands[key]?.values.max(by: { $0.source.size < $1.source.size })?.source else {
+            return nil
+        }
+        let file: File
+        if let kept = files.value(for: source.key), kept.size >= source.size {
+            file = kept
+        } else {
+            var data = await fetch(source.url)
+            if data == nil, !Task.isCancelled, let base = source.fallback {
+                data = await fetch(base)
+            }
+            guard let data, !Task.isCancelled else { return nil }
+            file = File(data: data, size: source.size)
+        }
+        guard let pixels = demands[key]?.values.map(\.pixels).max(), !Task.isCancelled,
+              let cg = await Self.decode(file.data, maxPixel: pixels), !Task.isCancelled else { return nil }
+        let image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+        let picture = Picture(image: image, size: file.size, asked: pixels)
+        guard start == generation else { return picture }
+        if (files.value(for: source.key)?.size ?? -1) < file.size {
+            files.insert(file, for: source.key, cost: file.data.count)
+        }
+        if let old = pictures.value(for: source.key), old.size >= file.size && old.asked >= pixels {
+            return old
+        }
+        pictures.insert(picture, for: source.key, cost: cg.bytesPerRow * cg.height)
+        return picture
+    }
+
+    nonisolated private static func decode(_ data: Data, maxPixel: Int) async -> CGImage? {
+        guard !Task.isCancelled else { return nil }
         let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions) else { return nil }
         let options = [
@@ -95,33 +170,10 @@ final class ImageLoader: Sendable {
             kCGImageSourceShouldCacheImmediately: true,
             kCGImageSourceThumbnailMaxPixelSize: max(32, maxPixel),
         ] as [CFString: Any] as CFDictionary
-        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else { return nil }
-        return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options)
     }
 
-    /// The file at `url`, downloaded once however many ask for it at the same time. The
-    /// download is a task of its own, so a caller that goes away (its row scrolled off)
-    /// doesn't cancel it for the others still waiting.
-    private func fetch(_ url: String) async -> Data? {
-        let task: Task<Data?, Never> = inflight.withLock { inflight in
-            if let running = inflight[url] { return running }
-            let started = Task<Data?, Never>.detached(priority: .userInitiated) { [self] in
-                var data = await download(url)
-                // Some resized thumbnail variants don't exist: fall back to the original size.
-                if data == nil, let base = Self.unsized(url), base != url { data = await download(base) }
-                return data
-            }
-            inflight[url] = started
-            return started
-        }
-        let data = await task.value
-        inflight.withLock { inflight in
-            if inflight[url] == task { inflight[url] = nil }
-        }
-        return data
-    }
-
-    private func download(_ url: String) async -> Data? {
+    private static func download(_ url: String) async -> Data? {
         guard let u = URL(string: url) else { return nil }
         for attempt in 0..<3 {
             if Task.isCancelled { return nil }
@@ -133,16 +185,30 @@ final class ImageLoader: Sendable {
                 if (200..<300).contains(http.statusCode), !data.isEmpty { return data }
                 if (400..<500).contains(http.statusCode) { return nil }
             }
+            guard attempt < 2 else { break }
             try? await Task.sleep(nanoseconds: UInt64(400_000_000 * (attempt + 1)))
         }
         return nil
     }
+}
 
-    /// "…=w544-h544-l90-rj" → "…" for googleusercontent / ggpht thumbnails.
-    private static func unsized(_ url: String) -> String? {
-        guard url.contains("googleusercontent.com") || url.contains("ggpht.com"),
-              let eq = url.lastIndex(of: "=") else { return nil }
-        return String(url[..<eq])
+/// Whether a row built ahead of time is near the window: far away, its covers aren't loaded,
+/// and those it had are let go of. An object that stays the same, not a value in the
+/// environment: when a value there changes, every text in the row is drawn again.
+@MainActor @Observable
+final class RowNearness {
+    var near = true
+}
+
+private struct RowNearnessKey: EnvironmentKey {
+    static let defaultValue: RowNearness? = nil
+}
+
+extension EnvironmentValues {
+    /// nil: not in such a row (covers load).
+    var rowNearness: RowNearness? {
+        get { self[RowNearnessKey.self] }
+        set { self[RowNearnessKey.self] = newValue }
     }
 }
 
@@ -151,34 +217,59 @@ struct RemoteImage: View {
     let url: String?
     var placeholderIcon: String = "music.note"
     var placeholderSize: CGFloat = 20
+    /// The longer side it is shown at, where the caller knows it: nothing is measured then,
+    /// and a card is laid out once instead of twice.
+    var known: CGFloat? = nil
+    /// False when the caller clips it to its own shape (one clip instead of two).
+    var clips = true
 
+    @Environment(\.rowNearness) private var rowNearness
+    private var coversLoad: Bool { rowNearness?.near ?? true }
     @ViewState var image: NSImage? = nil
     @ViewState var loadedURL: String? = nil
+    @ViewState private var loadedPixels = 0
+    private struct Request: Equatable {
+        let url: String?
+        let side: CGFloat
+        let visible: Bool
+        let near: Bool
+    }
     @ViewState var side: CGFloat = 0
-    /// Fade in only what had to be downloaded; a picture from memory just appears.
-    @ViewState var fade = true
+    /// Fade in only what had to be downloaded; a picture from memory just appears. (While a
+    /// cover fades, the texts of its whole row are drawn again on every frame.)
+    @ViewState var fade = false
+
+    private var span: CGFloat { known ?? side }
 
     /// Pixels needed for the size this view is shown at (Retina), within sane bounds.
     private func pixelBudget() async -> Int {
-        if side <= 0 { try? await Task.sleep(nanoseconds: 40_000_000) }   // wait for layout
-        guard side > 0 else { return 720 }
-        return min(1600, max(96, Int((side * 2).rounded(.up))))
+        if span <= 0 { try? await Task.sleep(nanoseconds: 40_000_000) }   // wait for layout
+        guard span > 0 else { return 720 }
+        return min(1600, max(96, Int((span * 2).rounded(.up))))
     }
 
     var body: some View {
         Color.subtleFill
-            .background(GeometryReader { g in
-                Color.clear
-                    .onAppear { side = max(g.size.width, g.size.height) }
-                    .onChange(of: g.size) { _, s in
-                        // Only a clearly bigger frame matters (the image is reloaded sharper).
-                        let m = max(s.width, s.height)
-                        if m > side * 1.5 || side == 0 { side = m }
+            .background {
+                if known == nil {
+                    GeometryReader { g in
+                        Color.clear
+                            .onAppear {
+                                let m = max(g.size.width, g.size.height)
+                                if side != m { side = m }
+                            }
+                            .onChange(of: g.size) { _, s in
+                                // Only a clearly bigger frame matters (the image is reloaded sharper).
+                                let m = max(s.width, s.height)
+                                if m > 0, (m > side * 1.5 || side == 0), side != m { side = m }
+                            }
                     }
-            })
+                    .allowsHitTesting(false)
+                }
+            }
             .overlay {
                 // A picture already in memory shows straight away (no placeholder, no fade).
-                let shown = loadedURL == url ? image : url.flatMap { ImageLoader.shared.cached($0, maxPixel: side > 0 ? Int(side * 2) : 96) }
+                let shown = !coversLoad ? nil : loadedURL == url ? image : url.flatMap { ImageLoader.shared.cached($0, maxPixel: span > 0 ? Int(span * 2) : 96) }
                 ZStack {
                     if let img = shown {
                         Image(nsImage: img)
@@ -196,27 +287,128 @@ struct RemoteImage: View {
                 }
                 // Images fade in when they arrive and cross-fade when the URL changes.
                 .animation(fade ? .easeInOut(duration: 0.35) : nil, value: shown == nil ? "" : (url ?? ""))
+                // The view around it takes the clicks: one thing less to look through.
+                .allowsHitTesting(false)
             }
-            .clipped()
-            .task(id: url) {
+            .modifier(OwnClip(on: clips))
+            .task(id: Request(url: url, side: span, visible: AppActivity.shared.isVisible, near: coversLoad)) {
+                guard coversLoad else {
+                    // Not in the middle of a scroll: it can wait.
+                    while ScrollActivity.isScrolling, !Task.isCancelled { try? await Task.sleep(nanoseconds: 200_000_000) }
+                    if !Task.isCancelled, image != nil {
+                        if fade { fade = false }
+                        image = nil
+                        loadedURL = nil
+                    }
+                    return
+                }
+                guard AppActivity.shared.isVisible, !Task.isCancelled else { return }
                 guard let url else { image = nil; loadedURL = nil; return }
-                if loadedURL == url, image != nil { return }
-                fade = !ImageLoader.shared.isKept(url)
+                let fades = !ImageLoader.shared.isKept(url)
+                if fade != fades { fade = fades }
                 let budget = await pixelBudget()
                 guard !Task.isCancelled else { return }
+                if loadedURL == url, image != nil, loadedPixels * 5 >= budget * 4 { return }
                 var img = await ImageLoader.shared.load(url, maxPixel: budget)
                 if img == nil && !Task.isCancelled {
                     try? await Task.sleep(nanoseconds: 2_000_000_000)
                     img = await ImageLoader.shared.load(url, maxPixel: budget)
                 }
                 guard !Task.isCancelled else { return }
-                // A cover landing mid-scroll just appears: dozens fading in at once cost frames.
-                if ScrollActivity.isScrolling { fade = false }
+                // Covers landing mid-scroll appear together, a few times a second, without
+                // fading: one by one, each would redraw the page on its own.
+                await CoverBatch.turn()
+                guard !Task.isCancelled else { return }
+                if ScrollActivity.isScrolling, fade { fade = false }
+                if img == nil, loadedURL == url, image != nil { return }
                 image = img
+                loadedPixels = budget
                 loadedURL = url
             }
             // Off screen: the view lets go of it (the loader's memory keeps it for a while).
             .onDisappear { image = nil; loadedURL = nil }
+    }
+}
+
+private struct OwnClip: ViewModifier {
+    let on: Bool
+    func body(content: Content) -> some View {
+        if on { content.clipped() } else { content }
+    }
+}
+
+/// Lets the covers that arrive while the page scrolls through in groups.
+@MainActor
+enum CoverBatch {
+    private static var waiting: [CheckedContinuation<Void, Never>] = []
+
+    /// At once when nothing scrolls; otherwise with the others of the same tenth of a second.
+    static func turn() async {
+        guard ScrollActivity.isScrolling else { return }
+        await withCheckedContinuation { (go: CheckedContinuation<Void, Never>) in
+            waiting.append(go)
+            guard waiting.count == 1 else { return }
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                let group = waiting
+                waiting = []
+                for one in group { one.resume() }
+            }
+        }
+    }
+}
+
+/// Pictures blurred once, small, instead of by the screen on every frame.
+enum Haze {
+    nonisolated private static let context = CIContext(options: [.cacheIntermediates: false])
+
+    /// `picture` with its shorter side at most `shorter` pixels, blurred by `sigma` (a share
+    /// of that side). Smooth, so it scales up unseen. Off the main thread.
+    nonisolated static func image(of picture: CGImage, shorter: CGFloat, sigma: CGFloat) async -> CGImage? {
+        let side = CGFloat(min(picture.width, picture.height))
+        guard side > 0 else { return nil }
+        let scale = min(1, shorter / side)
+        let small = CIImage(cgImage: picture).transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let area = small.extent.integral
+        let blurred = small.clampedToExtent().applyingGaussianBlur(sigma: Double(side * scale * sigma))
+        return context.createCGImage(blurred, from: area)
+    }
+}
+
+/// A picture's tones as a soft field, filling its frame.
+struct SoftTones: View {
+    let url: String?
+    @ViewState private var image: NSImage? = nil
+    @ViewState private var loaded: String? = nil
+    @MainActor private static let made = LRUCache<NSImage>(limit: 60)
+
+    var body: some View {
+        let shown = loaded == url ? image : url.flatMap { Self.made.value(for: $0) }
+        Color.clear
+            .overlay {
+                ZStack {
+                    if let shown {
+                        Image(nsImage: shown)
+                            .resizable()
+                            .interpolation(.high)
+                            .scaledToFill()
+                            .id(url)
+                            .transition(.opacity)
+                    }
+                }
+                .animation(.easeInOut(duration: 0.35), value: shown == nil ? "" : (url ?? ""))
+            }
+            .allowsHitTesting(false)
+            .task(id: url) {
+                guard let url, Self.made.value(for: url) == nil else { return }
+                guard let picture = await ImageLoader.shared.load(url, maxPixel: 192)?
+                        .cgImage(forProposedRect: nil, context: nil, hints: nil), !Task.isCancelled,
+                      let soft = await Haze.image(of: picture, shorter: 96, sigma: 0.07), !Task.isCancelled else { return }
+                let made = NSImage(cgImage: soft, size: NSSize(width: soft.width, height: soft.height))
+                Self.made.insert(made, for: url)
+                image = made
+                loaded = url
+            }
     }
 }
 

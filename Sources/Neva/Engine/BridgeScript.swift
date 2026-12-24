@@ -26,6 +26,11 @@ enum BridgeScript {
   let counter = 0;
   // The app's own language, for the few messages written here (set by bootstrap).
   let uiTurkish = true;
+  let uiLang = 'tr';
+  let uiPhrases = {};
+  // A message of this script in the app's language; {0}, {1} are the values' places.
+  const say = (tr, en, ...values) => (uiTurkish ? tr : (uiPhrases[en] || en))
+    .replace(/\{(\d)\}/g, (m, i) => (values[i] == null ? m : String(values[i])));
   const nextId = (p) => `${p}${SALT}${++counter}`;
   const num = (x) => (Number.isFinite(x) ? x : 0);
 
@@ -67,6 +72,19 @@ enum BridgeScript {
       url = url.replace(/=w\d+-h\d+/, `=w${size}-h${size}`).replace(/=s\d+/, `=s${size}`);
     }
     return url;
+  }
+
+  // The kinds of parts an answer has ("messageRenderer" …), each once, at most `most`.
+  function partNames(root, most = 14) {
+    const names = new Set();
+    (function walk(n, d) {
+      if (!n || typeof n !== 'object' || d > 40 || names.size >= most) return;
+      for (const k in n) {
+        if (/Renderer$|ViewModel$/.test(k) && names.size < most) names.add(k);
+        walk(n[k], d + 1);
+      }
+    })(root, 0);
+    return [...names];
   }
 
   function bestThumb(obj, size = 544) {
@@ -251,9 +269,15 @@ enum BridgeScript {
     return it;
   }
 
-  // A play / view count's words, in either language: "4,3 Mn dinlenme", "12 B görüntüleme".
-  const PLAYS = /\d.*(dinlenme|görüntüleme|izlenme|\bplays?\b|\bviews?\b)/i;
-  const playNumber = (t) => t.replace(/\s*(dinlenme|görüntüleme|izlenme|plays?|views?)\s*$/i, '').trim();
+  // A play / view count's words, in the app's languages: "4,3 Mn dinlenme", "12 B görüntüleme",
+  // "3 M de vues", "1,2 тыс. просмотров", "12万 回再生", "조회수 1.2만회".
+  const COUNT_WORDS = 'dinlenme|görüntüleme|izlenme|plays?|views?|aufrufe?|wiedergaben?|visualizaciones|visualización|vistas?'
+    + '|reproducciones|reproducción|vues?|lectures?|écoutes?|visualizzazion[ei]|riproduzion[ei]|visualizações|visualização'
+    + '|reproduções|reprodução|просмотр(?:а|ов)?|прослушивани[йея]|воспроизведени[йея]';
+  const CJK_COUNT = '回?(?:再生|視聴)|회(?: (?:재생|시청))?';
+  const PLAYS = new RegExp(`\\d.*(?:(?<![\\p{L}])(?:${COUNT_WORDS})(?![\\p{L}])|(?:${CJK_COUNT}))|^(?:조회수|재생수?)\\s*\\d`, 'iu');
+  const playNumber = (t) => t.replace(/^\s*(?:조회수|재생수?)\s*/, '')
+    .replace(new RegExp(`\\s*(?:(?:de|di) )?(?:${COUNT_WORDS}|${CJK_COUNT})\\s*$`, 'iu'), '').trim();
 
   function parseNavButton(r) {
     const be = r.clickCommand?.browseEndpoint;
@@ -451,6 +475,7 @@ enum BridgeScript {
       // A podcast's header can come without its cover; the page's microformat has it.
       thumbnail: style === 'artist' ? bestThumb(h.thumbnail || h.foregroundThumbnail, 1200)
         : (bestThumb(h.thumbnail, 800) || bestThumb(findKey(resp, 'microformatDataRenderer')?.thumbnail, 800)),
+      portrait: style === 'artist' && !bestThumb(h.thumbnail) ? true : null,
       strapThumb: bestThumb(h.straplineThumbnail, 96),
       subscribers: text(sub?.longSubscriberCountText) || text(sub?.subscriberCountText) || text(h.monthlyListenerCount) || '',
       play: btns.PLAY_ARROW || null,
@@ -516,7 +541,7 @@ enum BridgeScript {
   async function editPlaylist(playlistId, actions) {
     const r = await api('browse/edit_playlist', { playlistId: plId(playlistId), actions });
     const status = r.status || '';
-    if (status && status !== 'STATUS_SUCCEEDED') throw new Error((uiTurkish ? 'YouTube Music değişikliği kabul etmedi (' : 'YouTube Music did not accept the change (') + status + ')');
+    if (status && status !== 'STATUS_SUCCEEDED') throw new Error(say('YouTube Music değişikliği kabul etmedi ({0})', 'YouTube Music did not accept the change ({0})', status));
     return r;
   }
 
@@ -543,7 +568,7 @@ enum BridgeScript {
       JSON.stringify(Object.assign({ context: cfg.get('INNERTUBE_CONTEXT') }, body || {})),
       cfg.get('LOGGED_IN') ? location.origin : '');
     if (out.status < 200 || out.status >= 300) {
-      throw new Error(uiTurkish ? `YouTube Music ${out.status} hatası (${endpoint})` : `YouTube Music error ${out.status} (${endpoint})`);
+      throw new Error(say('YouTube Music {0} hatası ({1})', 'YouTube Music error {0} ({1})', out.status, endpoint));
     }
     return JSON.parse(out.body);
   }
@@ -587,6 +612,24 @@ enum BridgeScript {
   }
 
   const rowsToEntries = (rows) => rows.map((x, i) => queueEntry(x.p, i, x.alt));
+
+  const rowMatchesId = (x, vid) => !!vid && (x.p.videoId === vid || x.alt?.videoId === vid);
+  const rowMatchesSetId = (x, setId) => !!setId && (x.p.playlistSetVideoId === setId || x.alt?.playlistSetVideoId === setId);
+
+  function pickQueueCurrent(rows, w) {
+    if (!rows.length) return -1;
+    if (w.playlistSetVideoId) {
+      const bySet = rows.findIndex((x) => rowMatchesSetId(x, w.playlistSetVideoId));
+      if (bySet >= 0) return bySet;
+    }
+    if (w.videoId) {
+      const selMatch = rows.findIndex((x) => (x.p.selected || x.alt?.selected) && rowMatchesId(x, w.videoId));
+      if (selMatch >= 0) return selMatch;
+      return rows.findIndex((x) => rowMatchesId(x, w.videoId));
+    }
+    const sel = rows.findIndex((x) => x.p.selected || x.alt?.selected);
+    return sel >= 0 ? sel : 0;
+  }
 
   // Radios and mixes YouTube Music builds on its own (not its editorial "RDCLAK" lists).
   const isRadio = (id) => /^RD/.test(id || '') && !/^RDCLAK/.test(id || '');
@@ -663,10 +706,77 @@ enum BridgeScript {
       // YouTube's own reason ("Request contains an invalid argument." …), for the log.
       let reason = '';
       try { reason = JSON.parse(out.body)?.error?.message || ''; } catch (e) { /* not JSON */ }
-      throw new Error((uiTurkish ? `YouTube ${out.status} hatası (${endpoint})` : `YouTube error ${out.status} (${endpoint})`)
-        + (reason ? ': ' + reason : ''));
+      throw Object.assign(new Error(say('YouTube {0} hatası ({1})', 'YouTube error {0} ({1})', out.status, endpoint)
+        + (reason ? ': ' + reason : '')), { status: out.status });
     }
     return JSON.parse(out.body);
+  }
+
+  // Regular YouTube's own players, asked with the account for videos YouTube Music doesn't
+  // play (not music, or kept off it). The first one that gives a plain AAC file is used:
+  // the TV one needs neither another player script nor a proof-of-origin token; the web ones
+  // need no such token on Premium. Names and versions as in yt-dlp (2026.12.12).
+  const YT_PLAYERS = [
+    { id: '7', client: { clientName: 'TVHTML5', clientVersion: '5.20260707', deviceMake: 'Samsung', deviceModel: 'UKS9800', osName: 'Tizen', osVersion: '2.4.0',
+      userAgent: 'Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/2.4.0 TV Safari/538.1' } },
+    { id: '1', client: { clientName: 'WEB', clientVersion: '2.20260708.00.00' } },
+    { id: '62', client: { clientName: 'WEB_CREATOR', clientVersion: '1.20260708.06.00' } },
+  ];
+
+  async function ytPlayer(player, body) {
+    const cfg = window.ytcfg;
+    const base = cfg.get('INNERTUBE_CONTEXT') || {};
+    const visitor = cfg.get('VISITOR_DATA') || base.client?.visitorData;
+    const client = Object.assign({ hl: base.client?.hl || 'en', gl: base.client?.gl }, visitor ? { visitorData: visitor } : {}, player.client);
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-Goog-AuthUser': String(cfg.get('SESSION_INDEX') ?? 0),
+      'X-Origin': WEB_ORIGIN,
+      'X-Youtube-Client-Name': player.id,
+      'X-Youtube-Client-Version': player.client.clientVersion,
+      Origin: WEB_ORIGIN,
+      Referer: WEB_ORIGIN + '/',
+    };
+    if (player.client.userAgent) headers['User-Agent'] = player.client.userAgent;
+    if (visitor) headers['X-Goog-Visitor-Id'] = visitor;
+    const pageId = cfg.get('DELEGATED_SESSION_ID');
+    if (pageId) headers['X-Goog-PageId'] = pageId;
+    const context = { client, user: base.user || {}, request: { useSsl: true } };
+    const out = await http(`${WEB_ORIGIN}/youtubei/v1/player?prettyPrint=false`, 'POST', headers,
+      JSON.stringify(Object.assign({ context }, body)), cfg.get('LOGGED_IN') ? WEB_ORIGIN : '');
+    if (out.status < 200 || out.status >= 300) throw new Error('HTTP ' + out.status);
+    return JSON.parse(out.body);
+  }
+
+  // What the app needs of a player's answer: may it be played, and its audio files.
+  function playerAnswer(r) {
+    const ps = r.playabilityStatus || {};
+    const sd = r.streamingData || {};
+    return {
+      status: ps.status || '',
+      reason: ps.reason || text(ps.errorScreen?.playerErrorMessageRenderer?.reason) || '',
+      videoId: r.videoDetails?.videoId || null,
+      length: Number(r.videoDetails?.lengthSeconds) || 0,
+      formats: (sd.adaptiveFormats || []).filter((f) => String(f.mimeType || '').startsWith('audio/')).map((f) => ({
+        itag: f.itag || 0,
+        mimeType: f.mimeType || '',
+        bitrate: f.bitrate || 0,
+        averageBitrate: f.averageBitrate || 0,
+        url: f.url || null,
+        cipher: f.signatureCipher || f.cipher || null,
+        approxDurationMs: f.approxDurationMs || null,
+        // Where the file's header and its index (time → byte table) sit.
+        initRange: f.initRange ? [Number(f.initRange.start), Number(f.initRange.end)] : null,
+        indexRange: f.indexRange ? [Number(f.indexRange.start), Number(f.indexRange.end)] : null,
+        drc: !!f.isDrc,
+        isDefault: f.audioTrack ? f.audioTrack.audioIsDefault !== false : true,
+        // How much louder than YouTube's reference level this file is (dB).
+        loudnessDb: typeof f.loudnessDb === 'number' ? f.loudnessDb : null,
+      })),
+      loudnessDb: typeof r.playerConfig?.audioConfig?.loudnessDb === 'number' ? r.playerConfig.audioConfig.loudnessDb : null,
+      hls: sd.hlsManifestUrl || null,
+      sabr: !!sd.serverAbrStreamingUrl,
+    };
   }
 
   // "1:02:33" → 3753; anything else (live, premieres, "Mix") → 0.
@@ -676,15 +786,27 @@ enum BridgeScript {
     return m[3] != null ? (+m[1] * 3600 + +m[2] * 60 + +m[3]) : (+m[1] * 60 + +m[2]);
   }
 
-  // "3 gün önce", "2 weeks ago" → days (0 for minutes and hours); null when not shown.
+  // How each language writes a unit of time after a number, in days (hours and minutes
+  // included, so uploads of the same day still come in order). Long words first.
+  const AGE = [
+    [1 / 86400, 'saniye|seconds?|segundos?|secondes?|sekunden?|second[oi]|секунд[аыу]?', '秒|초'],
+    [1 / 1440, 'dakika|minut(?:es|en|os|[eoi])?|минут[аыу]?', '分|분'],
+    [1 / 24, 'saat|hours?|horas?|heures?|stunden?|or[ae]|час(?:а|ов)?', '時間|시간'],
+    [1, 'gün|days?|d[ií]as?|jours?|tag(?:en|e)?|giorn[oi]|день|дня|дней', '日|일'],
+    [7, 'hafta|weeks?|semanas?|semaines?|wochen?|settiman[ae]|недел[юиья]', '週間|주'],
+    [30, 'ay|months?|m[eê]s(?:es)?|mois|monat(?:en|e)?|mes[ei]|месяц(?:а|ев)?', 'か月|ヶ月|カ月|개월|달'],
+    [365, 'yıl|years?|años?|anos?|ans?|jahr(?:en|e)?|ann[oi]|года?|лет', '年|년'],
+  ].map(([days, words, cjk]) => [days, new RegExp(`(\\d+)\\s*(?:(?:${words})(?![\\p{L}])|(?:${cjk}))`, 'u')]);
+
+  // "3 gün önce", "2 weeks ago", "hace 3 días", "3 日前" → days (0 for minutes and hours);
+  // null when not shown.
   function ageDays(t) {
-    const m = String(t || '').toLowerCase()
-      .match(/(\d+)\s*(saniye|dakika|saat|gün|hafta|ay|yıl|second|minute|hour|day|week|month|year)/);
-    if (!m) return null;
-    // In days, hours and minutes included, so uploads of the same day still come in order.
-    const unit = { saniye: 1 / 86400, dakika: 1 / 1440, saat: 1 / 24, second: 1 / 86400, minute: 1 / 1440, hour: 1 / 24, 'gün': 1, day: 1,
-      hafta: 7, week: 7, ay: 30, month: 30, 'yıl': 365, year: 365 }[m[2]];
-    return unit == null ? null : +m[1] * unit;
+    const s = String(t || '').toLowerCase();
+    for (const [days, re] of AGE) {
+      const m = s.match(re);
+      if (m) return +m[1] * days;
+    }
+    return null;
   }
 
   // The channels behind a video: several for a collaboration ("A ve B"), from the parts of
@@ -708,7 +830,7 @@ enum BridgeScript {
     })(root);
     const single = firstId ? [{ id: firstId, name: label }] : [];
     if (out.length < 2) return single;
-    const parts = String(label).split(/\s*(?:,|&| ve | and | x )\s*/i).filter(Boolean);
+    const parts = String(label).split(/\s*(?:,|、|&| ve | and | und | et | y | e | и | 및 | x )\s*/i).filter(Boolean);
     out.forEach((c, i) => { if (!c.name && parts.length === out.length) c.name = parts[i]; });
     const named = out.filter((c) => c.name);
     return named.length >= 2 ? named : single;
@@ -821,7 +943,7 @@ enum BridgeScript {
     return list.filter((x) => !seen.has(ytKey(x)) && seen.add(ytKey(x)));
   }
 
-  const MUSIC_CHIP = /^(müzik|music|musik|musique|música|musica|muziek|muzyka)$/i;
+  const MUSIC_CHIP = /^(müzik|music|musik|musique|música|musica|muziek|muzyka|музыка|音楽|음악)$/i;
 
   function ytChipToken(r, re) {
     const bar = findKey(r, 'feedFilterChipBarRenderer');
@@ -981,7 +1103,7 @@ enum BridgeScript {
   // Videos' own view counts, written as YouTube Music writes play counts ("1,6 Mr").
   async function viewCounts(ids, why = []) {
     const out = {};
-    const fmt = new Intl.NumberFormat(uiTurkish ? 'tr' : 'en', { notation: 'compact', maximumFractionDigits: 1 });
+    const fmt = new Intl.NumberFormat(uiLang, { notation: 'compact', maximumFractionDigits: 1 });
     await Promise.all(ids.map(async (id) => {
       // The watch page's short count ("1,6 Mr görüntüleme") first: YouTube asks less of it
       // than of the player data, which can come back refused.
@@ -1119,7 +1241,7 @@ enum BridgeScript {
       list.push(e);
     }
     if (list.length < 3 || list[0].t > 15 * 60) return [];
-    return list.map((e, i) => ({ t: e.t, title: e.title || `${uiTurkish ? 'Parça' : 'Track'} ${i + 1}` }));
+    return list.map((e, i) => ({ t: e.t, title: e.title || say('Parça {0}', 'Track {0}', i + 1) }));
   }
 
   // "Provided to YouTube by <distributor>": the first line of an auto-generated song's
@@ -1229,6 +1351,9 @@ enum BridgeScript {
       page = res.body;
       why.push(`1001TL sayfa ${res.status}, ${Math.round(page.length / 1024)} KB`);
     }
+    // For a video it doesn't know, the site's search still answers with some list. The set's
+    // own page has the video in it (its player's address): without that, it's another set.
+    if (!page.includes(videoId)) { why.push('1001TL: bulunan liste bu videonun değil'); return null; }
     if (!href) {
       href = (page.match(/<link\s+rel="canonical"\s+href="https?:\/\/www\.1001tracklists\.com(\/tracklist\/[^"]+)"/) || [])[1] || null;
     }
@@ -1415,18 +1540,28 @@ enum BridgeScript {
 
     // Each channel's own square picture (its avatar on regular YouTube), by channel id.
     // YouTube Music's artist pages often carry only a wide banner, which crops badly.
+    // Four at a time; once YouTube says there are too many requests (429), the rest are
+    // left for later (`_busy`: how many): each one sent on only brought another refusal.
     async channelPhotos({ ids }) {
       const out = {};
       const errors = new Map();
-      await Promise.all((ids || []).slice(0, 30).map(async (id) => {
-        try {
-          const r = await webApi('browse', { browseId: id });
-          out[id] = channelAvatar(r);
-        } catch (e) {
-          // Left out (asked again later); why, for the log.
-          errors.set(e.message, (errors.get(e.message) || 0) + 1);
+      const waiting = (ids || []).slice(0, 30);
+      let busy = false;
+      const reader = async () => {
+        while (waiting.length && !busy) {
+          const id = waiting.shift();
+          try {
+            const r = await webApi('browse', { browseId: id });
+            out[id] = channelAvatar(r);
+          } catch (e) {
+            if (e.status === 429) busy = true;
+            // Left out (asked again later); why, for the log.
+            errors.set(e.message, (errors.get(e.message) || 0) + 1);
+          }
         }
-      }));
+      };
+      await Promise.all([reader(), reader(), reader(), reader()]);
+      if (busy) out._busy = String(waiting.length);
       if (errors.size) out._why = [...errors].map(([m, n]) => `${n}× ${m}`).join('; ');
       return out;
     },
@@ -1537,12 +1672,13 @@ enum BridgeScript {
       };
     },
 
-    // Regular YouTube search; `long`: only videos over 20 minutes (sets, live recordings).
-    async ytSearch({ query, long }) {
-      const body = { query };
-      if (long) body.params = 'EgIYAg%3D%3D';
-      const r = await webApi('search', body);
-      return { items: uniqueYt(ytItems(r)), musicOnly: false };
+    // Regular YouTube search, videos only; `long`: over 20 minutes (sets, live recordings).
+    // `token`: the next page of a search made before.
+    async ytSearch({ query, long, token }) {
+      const r = await webApi('search', token ? { continuation: token }
+        : { query, params: long ? 'EgIYAg%3D%3D' : 'EgIQAQ%3D%3D' });
+      const next = ytNextToken(r);
+      return { items: uniqueYt(ytItems(r)), musicOnly: false, continuation: next === token ? null : next };
     },
 
     // What regular YouTube suggests next to a video (where similar sets cluster).
@@ -1794,8 +1930,10 @@ enum BridgeScript {
 
 
 
-    bootstrap({ html, hasAuth, lang, region, forceLang, ui }) {
+    bootstrap({ html, hasAuth, lang, region, forceLang, ui, phrases }) {
       uiTurkish = ui === 'tr';
+      uiLang = ui || 'en';
+      uiPhrases = phrases || {};
       const cfg = {};
       let parsed = false, i = 0;
       while ((i = html.indexOf('ytcfg.set(', i)) >= 0) {
@@ -1847,34 +1985,27 @@ enum BridgeScript {
     async playerData({ videoId, sts }) {
       const ctx = { contentPlaybackContext: { html5Preference: 'HTML5_PREF_WANTS' } };
       if (sts) ctx.contentPlaybackContext.signatureTimestamp = sts;
-      const r = await api('player', { videoId, playbackContext: ctx, contentCheckOk: true, racyCheckOk: true });
-      const ps = r.playabilityStatus || {};
-      const sd = r.streamingData || {};
-      return {
-        status: ps.status || '',
-        reason: ps.reason || text(ps.errorScreen?.playerErrorMessageRenderer?.reason) || '',
-        videoId: r.videoDetails?.videoId || null,
-        length: Number(r.videoDetails?.lengthSeconds) || 0,
-        formats: (sd.adaptiveFormats || []).filter((f) => String(f.mimeType || '').startsWith('audio/')).map((f) => ({
-          itag: f.itag || 0,
-          mimeType: f.mimeType || '',
-          bitrate: f.bitrate || 0,
-          averageBitrate: f.averageBitrate || 0,
-          url: f.url || null,
-          cipher: f.signatureCipher || f.cipher || null,
-          approxDurationMs: f.approxDurationMs || null,
-          // Where the file's header and its index (time → byte table) sit.
-          initRange: f.initRange ? [Number(f.initRange.start), Number(f.initRange.end)] : null,
-          indexRange: f.indexRange ? [Number(f.indexRange.start), Number(f.indexRange.end)] : null,
-          drc: !!f.isDrc,
-          isDefault: f.audioTrack ? f.audioTrack.audioIsDefault !== false : true,
-          // How much louder than YouTube's reference level this file is (dB).
-          loudnessDb: typeof f.loudnessDb === 'number' ? f.loudnessDb : null,
-        })),
-        loudnessDb: typeof r.playerConfig?.audioConfig?.loudnessDb === 'number' ? r.playerConfig.audioConfig.loudnessDb : null,
-        hls: sd.hlsManifestUrl || null,
-        sabr: !!sd.serverAbrStreamingUrl,
-      };
+      return playerAnswer(await api('player', { videoId, playbackContext: ctx, contentCheckOk: true, racyCheckOk: true }));
+    },
+
+    // The same from regular YouTube, for what YouTube Music doesn't play (YT_PLAYERS).
+    async ytPlayerData({ videoId, sts }) {
+      const ctx = { contentPlaybackContext: { html5Preference: 'HTML5_PREF_WANTS' } };
+      if (sts) ctx.contentPlaybackContext.signatureTimestamp = sts;
+      const why = [];
+      let last = null;
+      for (const p of YT_PLAYERS) {
+        const name = p.client.clientName;
+        try {
+          const a = playerAnswer(await ytPlayer(p, { videoId, playbackContext: ctx, contentCheckOk: true, racyCheckOk: true }));
+          a.client = name;
+          const file = a.formats.some((f) => f.mimeType.startsWith('audio/mp4') && !f.drc && f.isDefault && (f.url || f.cipher));
+          if (a.status === 'OK' && file && (!a.videoId || a.videoId === videoId)) return a;
+          last = a;
+          why.push(`${name}: ${a.status !== 'OK' ? a.reason || a.status : a.sabr ? 'SABR' : '-'}`);
+        } catch (e) { why.push(`${name}: ${e.message}`); }
+      }
+      return Object.assign(last || playerAnswer({}), { status: 'NONE', reason: why.join(', ') });
     },
 
     // The queue YouTube Music would build for this endpoint (playlist, album, radio…).
@@ -1898,8 +2029,24 @@ enum BridgeScript {
           if (more.length > rows.length) { rows = more; r = r2; }
         } catch (e) { /* keep the single song */ }
       }
-      let current = rows.findIndex((x) => x.p.selected);
-      if (current < 0 && w.videoId) current = rows.findIndex((x) => x.p.videoId === w.videoId);
+      let current = pickQueueCurrent(rows, w);
+      if (current < 0 && w.videoId && body.playlistId && (w.params != null || w.index != null || w.playlistSetVideoId != null)) {
+        try {
+          const retryBody = {
+            videoId: w.videoId,
+            playlistId: body.playlistId,
+            isAudioOnly: true,
+            enablePersistentPlaylistPanel: true,
+            tunerSettingValue: 'AUTOMIX_SETTING_NORMAL',
+          };
+          const r2 = await api('next', retryBody);
+          const more = panelRows(r2.contents);
+          if (more.length) {
+            const c2 = pickQueueCurrent(more, { videoId: w.videoId });
+            if (c2 >= 0) { rows = more; r = r2; current = c2; }
+          }
+        } catch (e) { /* fall back below */ }
+      }
       if (current < 0) current = 0;
       const listId = findKey(r, 'playlistPanelRenderer')?.playlistId || body.playlistId || '';
       return {
@@ -1921,7 +2068,7 @@ enum BridgeScript {
         return { browseId: b.browseId,
           pageType: b.browseEndpointContextSupportedConfigs?.browseEndpointContextMusicConfig?.pageType || null };
       }
-      throw new Error(uiTurkish ? 'Bağlantının gittiği yer bulunamadı' : 'Nothing was found behind this link');
+      throw new Error(say('Bağlantının gittiği yer bulunamadı', 'Nothing was found behind this link'));
     },
 
     // A long video's set list: YouTube's own chapters, else the description, else the top
@@ -1931,6 +2078,33 @@ enum BridgeScript {
     async parseUntimedList({ text: t }) { return parseUntimedList(t); },
     async parseTlPage({ html }) { return parseTlPage(html); },
     async distributorOf({ text: t }) { return distributorOf(t); },
+
+    // Lengths ("4:25", "1:02:33") of videos whose cards came without one (e.g. YouTube
+    // Music's wide 16:9 shelves), read from their watch queue. One request per video,
+    // twenty at most; a video that couldn't be read is left out.
+    async videoDurations({ videoIds }) {
+      const out = {};
+      const ids = [...new Set((videoIds || []).filter(Boolean))].slice(0, 20);
+      await Promise.all(ids.map(async (videoId) => {
+        try {
+          const r = await api('next', { videoId, isAudioOnly: true });
+          let found = null;
+          (function walk(n) {
+            if (found || !n || typeof n !== 'object') return;
+            if (Array.isArray(n)) { n.forEach(walk); return; }
+            const p = n.playlistPanelVideoRenderer;
+            if (p && p.videoId === videoId) {
+              const l = text(p.lengthText);
+              if (l) found = l;
+              return;
+            }
+            for (const k in n) { if (!SKIP.has(k)) walk(n[k]); }
+          })(r.contents);
+          out[videoId] = found;
+        } catch (e) { /* left out: asked again next time */ }
+      }));
+      return out;
+    },
 
     // Who delivered each video to YouTube (see distributorOf), for telling an artist's own
     // releases from ones put under their name by someone else. One request per video,
@@ -2126,9 +2300,17 @@ enum BridgeScript {
       const main = extractSections(r).find((s) => s.items.some((i) => i.videoId));
       const items = main ? main.items.slice() : [];
       let token = main ? main.continuation : null;
+      if (!items.length) {
+        // Now and then the first answer has the list without its songs, only the token for
+        // them. (The list's own token: the page may suggest other songs, with theirs.)
+        const list = findKey(r, 'musicPlaylistShelfRenderer');
+        if (list) token = parseShelf('musicPlaylistShelfRenderer', list).continuation;
+      }
+      // False: a later page couldn't be read, so songs are missing.
+      let complete = true;
       for (let i = 0; i < 40 && token; i++) {
         let m;
-        try { m = await E.more({ token }); } catch (e) { break; }
+        try { m = await E.more({ token }); } catch (e) { complete = false; break; }
         if (!m.items.length) break;
         items.push(...m.items);
         token = m.continuation === token ? null : m.continuation;
@@ -2137,6 +2319,9 @@ enum BridgeScript {
         editable: editInfo(r).editable,
         title: header?.title || '',
         thumbnail: header?.thumbnail || null,
+        complete,
+        // No songs: what the answer was made of (names of its parts, no content), for the log.
+        shape: items.length ? null : partNames(r).join(','),
         tracks: items.filter((i) => i.videoId).map((i) => ({
           v: i.videoId, t: i.title, a: i.artists[0]?.name || (i.subtitle || '').split(' • ')[0] || '',
         })),
@@ -2147,7 +2332,7 @@ enum BridgeScript {
       const body = { title, description: description || '', privacyStatus: privacy || 'PRIVATE' };
       if (videoIds && videoIds.length) body.videoIds = videoIds;
       const r = await api('playlist/create', body);
-      if (!r.playlistId) throw new Error(uiTurkish ? 'Çalma listesi oluşturulamadı' : 'The playlist could not be created');
+      if (!r.playlistId) throw new Error(say('Çalma listesi oluşturulamadı', 'The playlist could not be created'));
       return r.playlistId;
     },
 
@@ -2216,7 +2401,7 @@ enum BridgeScript {
       if (!id && browseId && browseId.startsWith('VL')) id = browseId;
       // A podcast is kept by the playlist of its episodes ("MPSP" + its id).
       if (!id && browseId && browseId.startsWith('MPSP')) id = browseId.slice(4);
-      if (!id) throw new Error(uiTurkish ? 'Bu içeriğin çalma listesi bulunamadı' : 'No playlist was found for this item');
+      if (!id) throw new Error(say('Bu içeriğin çalma listesi bulunamadı', 'No playlist was found for this item'));
       await api(on ? 'like/like' : 'like/removelike', { target: { playlistId: plId(id) } });
       return true;
     },
@@ -2263,7 +2448,7 @@ enum BridgeScript {
   window.__ytmusic = {
     async call(name, argsJSON) {
       const fn = E[name];
-      if (!fn) throw new Error((uiTurkish ? 'Bilinmeyen komut: ' : 'Unknown command: ') + name);
+      if (!fn) throw new Error(say('Bilinmeyen komut: {0}', 'Unknown command: {0}', name));
       const res = await fn(argsJSON ? JSON.parse(argsJSON) : {});
       return JSON.stringify(res === undefined ? null : res);
     },

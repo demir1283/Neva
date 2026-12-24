@@ -7,6 +7,10 @@ import AppKit
 /// the overview also runs the per-type searches (songs, artists, albums, playlists,
 /// videos) in parallel and shows their full first pages. Filtered views page further
 /// as you scroll.
+///
+/// Recordings people uploaded themselves (old concerts, songs never released) are mostly not
+/// on YouTube Music. So the last row, and a filter of its own, come from regular YouTube's
+/// search, as YouTube gives them: they aren't only music.
 struct SearchView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.density) private var d
@@ -19,6 +23,9 @@ struct SearchView: View {
     @ViewState var loadingMore = false
     @ViewState var error: String? = nil
     @ViewState var lastQuery = ""
+    @ViewState private var retry = 0
+    @ViewState private var paging = PageReadTasks()
+    @ViewState private var displayedFilter: SearchKey? = nil
     /// When the search is an artist's name: that artist's popular songs, shown first under
     /// "Songs" (YouTube Music ranks by the text, so remixes naming the artist came first).
     @ViewState var artistSongs: [MediaItem] = []
@@ -26,11 +33,27 @@ struct SearchView: View {
     /// beside it fill that height.
     @ViewState var topCardHeight: CGFloat = 0
     @ViewState var artistName = ""
+    @ViewState private var youtube: YouTubeResults? = nil
+    /// Under the YouTube filter: only videos over 20 minutes.
+    @ViewState private var longOnly = false
+
+    /// The first page of a search on regular YouTube.
+    struct YouTubeResults: PageCacheContent {
+        let query: String
+        let items: [MediaItem]
+        let continuation: String?
+        var cachedItemCount: Int { items.count }
+    }
+
+    /// The filter for regular YouTube: the app's own, not one of YouTube Music's.
+    static let youtubeChip = FilterChip(title: "YouTube", params: nil, browseId: "neva-youtube", selected: false)
+    private var onYouTube: Bool { chip?.id == Self.youtubeChip.id && chip?.browseId == Self.youtubeChip.browseId }
 
     struct ExpandedShelf: Identifiable {
         let kind: Kind
         let title: String
         let section: Shelf
+        let params: String
         var id: String { kind.rawValue + title }
     }
 
@@ -40,16 +63,16 @@ struct SearchView: View {
         case songs, videos, albums, artists, playlists, community, podcasts, hidden, other
 
         static func of(_ chipTitle: String) -> Kind {
-            let t = chipTitle.lowercased(with: Locale(identifier: "tr_TR"))
+            func t(_ topic: YTWords.Topic) -> Bool { YTWords.says(chipTitle, topic) }
             // YouTube profiles aren't offered.
-            if t.contains("profil") { return .hidden }
-            if t.contains("topluluk") || t.contains("community") { return .community }
-            if t.contains("podcast") || t.contains("bölüm") || t.contains("episode") { return .podcasts }
-            if t.contains("şarkı") || t.contains("song") { return .songs }
-            if t.contains("video") { return .videos }
-            if t.contains("albüm") || t.contains("album") { return .albums }
-            if t.contains("sanatçı") || t.contains("artist") { return .artists }
-            if t.contains("çalma") || t.contains("playlist") || t.contains("liste") { return .playlists }
+            if t(.profiles) { return .hidden }
+            if t(.community) { return .community }
+            if t(.podcasts) { return .podcasts }
+            if t(.songs) { return .songs }
+            if t(.videos) { return .videos }
+            if t(.albums) { return .albums }
+            if t(.artists) { return .artists }
+            if t(.playlists) { return .playlists }
             return .other
         }
 
@@ -83,7 +106,9 @@ struct SearchView: View {
     /// The filters shown: in a fixed order (songs, artists, albums, playlists, videos,
     /// podcasts), without profiles; "featured playlists" are just "playlists", and the
     /// community playlists are in it rather than a filter of their own.
-    private var chips: [FilterChip] {
+    private var chips: [FilterChip] { results == nil ? [] : musicChips + [Self.youtubeChip] }
+
+    private var musicChips: [FilterChip] {
         (results?.chips ?? [])
             .map { c in (c, Kind.of(c.title)) }
             .filter { $0.1 != .hidden && $0.1 != .community }
@@ -98,7 +123,7 @@ struct SearchView: View {
     }
 
     private func chip(for kind: Kind) -> FilterChip? {
-        chips.first { Kind.of($0.title) == kind }
+        musicChips.first { Kind.of($0.title) == kind }
     }
 
     /// What is searched for; a pasted link isn't (Enter opens it).
@@ -106,15 +131,57 @@ struct SearchView: View {
         let q = app.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         return LinkRoute.pasted(q) == nil ? q : ""
     }
-    private var searchKey: String { query + "|" + (chip?.params ?? "") + "|\(app.refreshToken)" }
+    struct SearchKey: Equatable {
+        let session: Int
+        let query: String
+        let chip: FilterChip?
+        let refresh, retry: Int
+        /// Under the YouTube filter: long videos only.
+        var long = false
+
+        func waitForTyping(after previous: String) async throws {
+            if chip == nil, !query.isEmpty, query != previous {
+                try await Task.sleep(nanoseconds: 280_000_000)
+            }
+            try Task.checkCancellation()
+        }
+    }
+
+    private var searchKey: SearchKey? {
+        guard app.engine.sessionID > 0, AppActivity.shared.isVisible else { return nil }
+        return SearchKey(session: app.engine.sessionID, query: query, chip: chip,
+                         refresh: app.refreshToken, retry: retry, long: onYouTube && longOnly)
+    }
+
+    /// The YouTube row is asked for once the music results are there.
+    private struct YouTubeKey: Equatable {
+        let session, refresh: Int
+        let query: String
+    }
+
+    private var youtubeKey: YouTubeKey? {
+        guard let key = searchKey, key.chip == nil, !key.query.isEmpty, results != nil, lastQuery == key.query else { return nil }
+        return YouTubeKey(session: key.session, refresh: key.refresh, query: key.query)
+    }
 
     /// A whole overview (the combined results and the per-type shelves), kept in memory
     /// for the last few searches (PageCache).
-    private struct Snapshot {
+    struct Snapshot: PageCacheContent {
+        let query: String
         let results: BrowsePage
         let expanded: [ExpandedShelf]
         let artistSongs: [MediaItem]
         let artistName: String
+
+        /// Only a shelf from the exact filtered request has a usable page token.
+        func shelf(for query: String, params: String?) -> Shelf? {
+            guard self.query == query, let params, !params.isEmpty else { return nil }
+            return expanded.first { $0.params == params }?.section
+        }
+
+        var cachedItemCount: Int {
+            expanded.reduce(results.cachedItemCount + artistSongs.count) { $0 + $1.section.cachedItemCount }
+        }
     }
 
     /// The artist the search names, if it is exactly an artist's name ("charlotte de witte").
@@ -140,7 +207,8 @@ struct SearchView: View {
     }
 
     var body: some View {
-        ScrollView {
+        let request = searchKey
+        return ScrollView {
             // Lazy: shelves far below the window are built (and their covers loaded) only
             // when scrolled to, instead of all at once.
             LazyVStack(alignment: .leading, spacing: d.sectionGap) {
@@ -152,10 +220,20 @@ struct SearchView: View {
             }
             .padding(.vertical, d.pageTop)
         }
+        // What was disliked stays among the results, faded.
+        .environment(\.fadesHidden, !query.isEmpty)
         .navigationTitle(query.isEmpty ? M.t("Ara", "Search") : "“\(query)”")
         .pageChrome()
-        .task(id: searchKey) { await runSearch() }
-        .task { await loadCategories() }
+        .task(id: request) {
+            guard let request, request == searchKey, !Task.isCancelled else { return }
+            await AccountTask.$origin.withValue(app.engine.accountEpoch) { await runSearch(request) }
+        }
+        .task(id: youtubeKey) {
+            guard let key = youtubeKey else { return }
+            await AccountTask.$origin.withValue(app.engine.accountEpoch) { await loadYouTubeRow(key) }
+        }
+        .onChange(of: request) { _, _ in paging.cancel() }
+        .onDisappear { paging.cancel() }
     }
 
     // MARK: Browse
@@ -176,18 +254,34 @@ struct SearchView: View {
     @ViewBuilder
     private var resultsView: some View {
         FilterChips(chips: chips, selected: chip) { chip = $0 }
+        if onYouTube, results != nil {
+            HStack(spacing: 8) {
+                ChipButton(title: M.t("Her uzunlukta", "Any length"), isOn: !longOnly) { longOnly = false }
+                ChipButton(title: M.t("20 dakikadan uzun", "Over 20 minutes"), isOn: longOnly) { longOnly = true }
+            }
+            .padding(.horizontal, d.pad)
+        }
         if let results {
             if chip == nil {
                 overview(results)
             } else {
-                filteredList
+                Group {
+                    if let error {
+                        ErrorView(message: error) { retry += 1 }
+                            .transition(.softReveal)
+                    } else {
+                        filteredList
+                    }
+                }
+                .animation(.soft, value: error)
             }
-            if results.sections.isEmpty && chipItems.isEmpty {
+            if (chip == nil && results.sections.isEmpty && youtube?.query == query && youtube?.items.isEmpty == true) ||
+                (chip != nil && displayedFilter == searchKey && chipItems.isEmpty && error == nil) {
                 EmptyStateView(systemImage: "magnifyingglass", title: M.t("Sonuç yok", "No results"),
                                message: M.t("“\(query)” için bir şey bulunamadı.", "Nothing found for “\(query)”."))
             }
         } else if let error {
-            ErrorView(message: error) { Task { await runSearch() } }
+            ErrorView(message: error) { retry += 1 }
         } else {
             PageSkeleton(layout: .search)
         }
@@ -196,7 +290,7 @@ struct SearchView: View {
     @ViewBuilder
     private var filteredList: some View {
         // Videos as everywhere else in the app: wide 16:9 cards, not rows of a song list.
-        let videos = Kind.of(chip?.title ?? "") == .videos
+        let videos = onYouTube || Kind.of(chip?.title ?? "") == .videos
         let tracks = !videos && chipItems.contains { $0.isTrack }
         if videos {
             CardGrid(items: chipItems.map(\.asWide))
@@ -212,6 +306,8 @@ struct SearchView: View {
             MoreButton(expand: true, loading: loadingMore) { loadMoreFiltered() }
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .padding(.horizontal, d.pad)
+                // YouTube's results go on by themselves when their end is scrolled to.
+                .task(id: chipToken) { if onYouTube { loadMoreFiltered() } }
         } else if loadingMore {
             ProgressView().controlSize(.small).frame(maxWidth: .infinity)
         }
@@ -219,21 +315,18 @@ struct SearchView: View {
 
     @ViewBuilder
     private func overview(_ page: BrowsePage) -> some View {
-        // What the user said not to recommend leaves every part of the page at once.
-        let hidden = app.hiddenKeys
-        let keep: (MediaItem) -> Bool = { !hidden.contains($0.recommendationKey) }
         let top = page.sections.first { $0.layout == .top }
         let songShelf = expanded.first { $0.kind == .songs }?.section
             ?? page.sections.first { $0.layout == .list && $0.hasTracks }
-        let ytTop = top?.top.flatMap { keep($0) ? $0 : nil }
+        let ytTop = top?.top
         // The top result is always an official artist or channel: YouTube Music's own pick
         // when it is one, else the first artist among the results.
         let topItem = (ytTop?.isArtist == true ? ytTop : nil)
-            ?? page.sections.lazy.flatMap(\.items).first(where: { $0.isArtist && keep($0) })
-            ?? expanded.first(where: { $0.kind == .artists })?.section.items.first(where: { $0.isArtist && keep($0) })
+            ?? page.sections.lazy.flatMap(\.items).first(where: { $0.isArtist })
+            ?? expanded.first(where: { $0.kind == .artists })?.section.items.first(where: { $0.isArtist })
             ?? ytTop
         let headPool = (artistSongs.isEmpty ? (songShelf?.items ?? top?.items ?? []) : artistSongs)
-            .filter { $0.isTrack && keep($0) && !Self.same($0, topItem) }
+            .filter { $0.isTrack && !Self.same($0, topItem) }
         // As many songs as fit beside the top result card (four at least); the rest are under
         // the Songs filter ("Daha Fazla Göster").
         let fitting = topItem != nil && topCardHeight > 0 ? max(4, Int(topCardHeight / d.trackRow)) : 4
@@ -274,8 +367,8 @@ struct SearchView: View {
                                     .hidden()
                                     .background(GeometryReader { g in
                                         Color.clear
-                                            .onAppear { topCardHeight = g.size.height }
-                                            .onChange(of: g.size.height) { _, h in topCardHeight = h }
+                                            .onAppear { if topCardHeight != g.size.height { topCardHeight = g.size.height } }
+                                            .onChange(of: g.size.height) { _, h in if topCardHeight != h { topCardHeight = h } }
                                     })
                                     .allowsHitTesting(false)
                                     .accessibilityHidden(true)
@@ -332,6 +425,25 @@ struct SearchView: View {
             row(.playlists, playlists)
             row(.videos, videos)
         }
+        if let youtube, youtube.query == query {
+            let fresh = Self.onlyOnYouTube(youtube.items, page: page, shelves: expanded.map(\.section), songs: artistSongs)
+            if !fresh.isEmpty {
+                VStack(alignment: .leading, spacing: d.v(8, 10)) {
+                    SectionTitle(title: M.t("YouTube'dan", "From YouTube")) { chip = Self.youtubeChip }
+                        .padding(.horizontal, d.pad)
+                    CardCarousel(section: Shelf(id: "search-youtube", title: "", strapline: nil, layout: .cards,
+                                                items: fresh, more: nil, continuation: nil, top: nil))
+                }
+                .transition(.softReveal)
+            }
+        }
+    }
+
+    /// YouTube's videos without those YouTube Music's results already have.
+    static func onlyOnYouTube(_ videos: [MediaItem], page: BrowsePage, shelves: [Shelf], songs: [MediaItem]) -> [MediaItem] {
+        let sections = page.sections + shelves
+        let known = Set((sections.flatMap(\.items) + sections.compactMap(\.top) + songs).compactMap(\.videoId))
+        return videos.filter { $0.videoId.map { !known.contains($0) } ?? false }
     }
 
     /// A row of cards with its title; "Show all" switches to that filter.
@@ -370,25 +482,74 @@ struct SearchView: View {
 
     // MARK: Loading
 
-    private func runSearch() async {
-        let q = query
-        guard !q.isEmpty else { results = nil; expanded = []; return }
-        if q != lastQuery {
+    static func uniqueFilters(_ chips: [FilterChip]) -> [(Kind, FilterChip, String)] {
+        var seen = Set<String>()
+        return chips.compactMap { chip in
+            let kind = Kind.of(chip.title)
+            guard let params = chip.params, !params.isEmpty,
+                  ![.other, .hidden, .podcasts].contains(kind), seen.insert(params).inserted else { return nil }
+            return (kind, chip, params)
+        }
+    }
+
+    static func filteredShelf(query: String, params: String?, cache: PageCache,
+                              fetch: @MainActor () async throws -> BrowsePage) async throws -> Shelf? {
+        try Task.checkCancellation()
+        let key = PageCache.search(query)
+        if cache.isFresh(key), let snapshot = cache.value(key, as: Snapshot.self),
+           let shelf = snapshot.shelf(for: query, params: params) {
+            cache.visit(key)
+            return shelf
+        }
+        let page = try await fetch()
+        try Task.checkCancellation()
+        return mainShelf(page)
+    }
+
+    private static func mainShelf(_ page: BrowsePage) -> Shelf? {
+        page.sections.first { $0.layout != .top && !$0.items.isEmpty }
+    }
+
+    private static func popularSongs(_ id: String?, app: AppModel) async -> [MediaItem] {
+        guard let id, app.engine.accountTask.isCurrent else { return [] }
+        return await app.popularSongs(artistId: id)
+    }
+
+    private func runSearch(_ key: SearchKey) async {
+        let engine = app.engine
+        let account = engine.accountTask
+        let q = key.query
+        guard account.isCurrent, key == searchKey else { return }
+        // Preserve already paged results when a covered window becomes visible.
+        if key.chip != nil, displayedFilter == key { return }
+        displayedFilter = nil
+        error = nil
+        chipItems = []
+        chipToken = nil
+        let previous = lastQuery
+        if q != previous {
+            if chip != nil { chip = nil; return }
             lastQuery = q
-            if chip != nil { chip = nil; return }   // the key change re-runs the task
+            longOnly = false
+        }
+        guard !q.isEmpty else {
+            results = nil
+            expanded = []
+            artistSongs = []
+            artistName = ""
+            await loadCategories()
+            return
         }
         // A search made a moment ago shows at once; past its lifetime it is run again
         // behind the results, which then change in place.
         let cacheKey = PageCache.search(q)
         var refreshing = false
-        if chip == nil, let kept = PageCache.shared.value(cacheKey, as: Snapshot.self) {
+        if chip == nil, let kept = PageCache.shared.value(cacheKey, as: Snapshot.self), kept.query == q {
+            PageCache.shared.visit(cacheKey)
             results = kept.results
             expanded = kept.expanded
             artistSongs = kept.artistSongs
             artistName = kept.artistName
-            chipItems = []
-            chipToken = nil
-            error = nil
             if PageCache.shared.isFresh(cacheKey) { return }
             refreshing = true
         } else if chip == nil {
@@ -399,66 +560,73 @@ struct SearchView: View {
             artistSongs = []
             artistName = ""
         }
-        do { try await Task.sleep(nanoseconds: 280_000_000) } catch { return }   // debounce typing
-        error = nil
-        let engine = app.engine
+        do { try await key.waitForTyping(after: previous) } catch { return }
+        guard account.isCurrent, key == searchKey else { return }
         do {
-            let r = try await engine.search(q, params: chip?.params)
-            guard !Task.isCancelled else { return }
-            if chip != nil {
-                let main = r.sections.first { $0.layout != .top && !$0.items.isEmpty }
+            if key.chip?.browseId == Self.youtubeChip.browseId {
+                let found = try await youtubeResults(q, long: key.long, priority: .high)
+                guard account.isCurrent, key == searchKey else { return }
+                chipItems = found.items
+                chipToken = found.continuation
+                displayedFilter = key
+                return
+            }
+            if let selected = key.chip {
+                func loadShelf(_ filter: FilterChip) async throws -> Shelf? {
+                    guard account.isCurrent, key == searchKey else { throw CancellationError() }
+                    return try await Self.filteredShelf(query: q, params: filter.params, cache: .shared) {
+                        try await engine.search(q, params: filter.params)
+                    }
+                }
+                let main = try await loadShelf(selected)
                 var found = main?.items ?? []
                 var token = main?.continuation
-                // "Playlists": YouTube's and YouTube Music's own, then the ones users made
-                // ("Show more" goes on with the users' ones).
-                if Kind.of(chip?.title ?? "") == .playlists,
-                   let community = (results?.chips ?? r.chips).first(where: { Kind.of($0.title) == .community }),
-                   let page = try? await engine.search(q, params: community.params),
-                   let shelf = page.sections.first(where: { $0.layout != .top && !$0.items.isEmpty }) {
-                    guard !Task.isCancelled else { return }
+                let kind = Kind.of(selected.title)
+                if kind == .playlists,
+                   let community = results?.chips.first(where: { Kind.of($0.title) == .community }),
+                   community.params != selected.params,
+                   let shelf = try? await loadShelf(community) {
                     found = Self.officialFirst(found + shelf.items)
                     token = shelf.continuation
                 }
-                chipItems = Kind.of(chip?.title ?? "") == .songs
-                    ? Self.artistFirst(artistSongs, found, artist: artistName) : found
+                guard account.isCurrent, key == searchKey else { return }
+                chipItems = kind == .songs ? Self.artistFirst(artistSongs, found, artist: artistName) : found
                 chipToken = token
-                if results == nil { results = r }
+                displayedFilter = key
                 return
             }
-            chipItems = []
-            chipToken = nil
+            let r = try await engine.search(q, params: nil)
+            guard account.isCurrent, key == searchKey else { return }
 
             // Fan out the per-type searches.
-            var wanted: [(Kind, FilterChip)] = []
-            for c in r.chips where c.params != nil {
-                let k = Kind.of(c.title)
-                if ![.other, .hidden, .podcasts].contains(k) { wanted.append((k, c)) }
-            }
+            let wanted = Self.uniqueFilters(r.chips)
             // An artist named in the search: their popular songs, asked for alongside.
             let named = Self.namedArtist(q, r, [])
             let app = self.app
-            let popularTask = named?.browseId.map { id in Task { await app.popularSongs(artistId: id) } }
+            async let earlySongs = Self.popularSongs(named?.browseId, app: app)
             // All at the same time; the page shows once every one has answered.
             let collected: [ExpandedShelf] = await withTaskGroup(of: ExpandedShelf?.self) { group in
-                for (kind, c) in wanted {
-                    group.addTask {
-                        guard let page = try? await engine.search(q, params: c.params),
-                              let shelf = page.sections.first(where: { $0.layout != .top && !$0.items.isEmpty })
+                for (kind, c, params) in wanted {
+                    group.addTask { @MainActor in
+                        guard account.isCurrent, let page = try? await engine.search(q, params: params),
+                              let shelf = Self.mainShelf(page)
                         else { return nil }
-                        return ExpandedShelf(kind: kind, title: c.title, section: shelf)
+                        return ExpandedShelf(kind: kind, title: c.title, section: shelf, params: params)
                     }
                 }
                 var out: [ExpandedShelf] = []
                 for await e in group { if let e { out.append(e) } }
                 return out
             }
-            guard !Task.isCancelled, q == query else { return }
+            guard account.isCurrent, key == searchKey else { return }
             let all = collected.sorted { $0.kind.order < $1.kind.order }
             // The artist may only show in the artists' search.
             let artist = named ?? Self.namedArtist(q, r, all)
-            var popular = await popularTask?.value ?? []
-            if popularTask == nil, let id = artist?.browseId { popular = await app.popularSongs(artistId: id) }
-            guard !Task.isCancelled, q == query else { return }
+            var popular = await earlySongs
+            if named == nil, let id = artist?.browseId {
+                popular = await Self.popularSongs(id, app: app)
+            }
+            guard account.isCurrent, key == searchKey else { return }
             artistSongs = popular
             artistName = artist?.title ?? ""
             if refreshing {
@@ -475,20 +643,84 @@ struct SearchView: View {
                 results = r
                 expanded = all
             }
-            PageCache.shared.store(Snapshot(results: r, expanded: all, artistSongs: popular, artistName: artist?.title ?? ""),
+            PageCache.shared.visit(cacheKey)
+            PageCache.shared.store(Snapshot(query: q, results: r, expanded: all, artistSongs: popular, artistName: artist?.title ?? ""),
                                    for: cacheKey, lifetime: PageCache.Lifetime.search)
         } catch is CancellationError {
         } catch {
-            if !Task.isCancelled { self.error = error.localizedDescription }
+            if account.isCurrent, key == searchKey { self.error = error.localizedDescription }
+        }
+    }
+
+    /// The first page of the search on regular YouTube; kept as long as the search itself
+    /// (without the length filter).
+    private func youtubeResults(_ query: String, long: Bool, priority: RequestGate.Priority) async throws -> YouTubeResults {
+        let cache = PageCache.shared
+        let key = PageCache.youtubeSearch(query)
+        if !long, cache.isFresh(key), let kept = cache.value(key, as: YouTubeResults.self), kept.query == query {
+            cache.visit(key)
+            return kept
+        }
+        let account = app.engine.accountTask
+        let feed = try await RequestGate.Priority.$forced.withValue(priority) {
+            try await app.engine.youtubeSearch(query, long: long)
+        }
+        try Task.checkCancellation()
+        guard account.isCurrent else { throw CancellationError() }
+        let found = YouTubeResults(query: query, items: Self.videos(feed), continuation: feed.continuation)
+        if !long {
+            cache.visit(key)
+            cache.store(found, for: key, lifetime: PageCache.Lifetime.search)
+        }
+        return found
+    }
+
+    /// The videos of an answer (mixes and playlists left out).
+    nonisolated static func videos(_ feed: YouTubeFeed) -> [MediaItem] {
+        feed.items.filter { !$0.mix && $0.item.videoId != nil }.map { $0.item.asWide }
+    }
+
+    /// The row under the music results. Not while the search is still being typed: a moment
+    /// after its results are there.
+    private func loadYouTubeRow(_ key: YouTubeKey) async {
+        if youtube?.query != key.query { youtube = nil }
+        if !PageCache.shared.isFresh(PageCache.youtubeSearch(key.query)) {
+            do { try await Task.sleep(nanoseconds: 700_000_000) } catch { return }
+        }
+        guard key == youtubeKey else { return }
+        do {
+            let found = try await youtubeResults(key.query, long: false, priority: .normal)
+            guard key == youtubeKey else { return }
+            withAnimation(.soft) { youtube = found }
+        } catch {
+            guard !Task.isCancelled, !(error is CancellationError), key == youtubeKey else { return }
+            EngineLog.write("YouTube araması alınamadı: \(error.localizedDescription)")
+            youtube = YouTubeResults(query: key.query, items: [], continuation: nil)
         }
     }
 
     private func loadMoreFiltered() {
-        guard let token = chipToken, !loadingMore else { return }
+        guard let key = searchKey, displayedFilter == key, let token = chipToken, !loadingMore else { return }
         loadingMore = true
-        Task {
-            defer { loadingMore = false }
-            if let r = try? await app.engine.searchMore(token) {
+        paging.start(app.engine.accountTask, undo: { loadingMore = false }) { account in
+            defer { if account.isCurrent { loadingMore = false } }
+            guard key == searchKey, chipToken == token else { return }
+            if onYouTube {
+                let feed = try? await RequestGate.Priority.$forced.withValue(.high) {
+                    try await app.engine.youtubeSearch(key.query, long: key.long, token: token)
+                }
+                guard account.isCurrent, key == searchKey, chipToken == token else { return }
+                let known = Set(chipItems.compactMap(\.videoId))
+                let page = feed.map { Self.videos($0) } ?? []
+                let fresh = page.filter { !known.contains($0.videoId ?? "") }
+                chipItems.append(contentsOf: fresh)
+                // A page with nothing new ends the list, or it would ask on and on.
+                chipToken = fresh.isEmpty ? nil : feed?.continuation
+                return
+            }
+            let response = try? await app.engine.searchMore(token)
+            guard account.isCurrent, key == searchKey, chipToken == token else { return }
+            if let r = response {
                 let known = Set(chipItems.map(\.id))
                 chipItems.append(contentsOf: r.items.filter { !known.contains($0.id) })
                 chipToken = r.items.isEmpty ? nil : r.continuation
@@ -500,7 +732,9 @@ struct SearchView: View {
 
     private func loadCategories() async {
         guard categories == nil else { return }
-        categories = try? await app.page(for: BrowseTarget(browseId: "FEmusic_moods_and_genres", params: nil, kind: .browse, title: nil))
+        let account = app.engine.accountTask
+        let loaded = try? await app.page(for: BrowseTarget(browseId: "FEmusic_moods_and_genres", params: nil, kind: .browse, title: nil))
+        if account.isCurrent { categories = loaded }
     }
 }
 
@@ -511,8 +745,11 @@ struct TopResultCard: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.density) private var d
 
+    private var isHidden: Bool { app.engine.hiddenContent.hides(item) }
+
     var body: some View {
         let cover = d.v(92, 112)
+        let hidden = isHidden
         VStack(alignment: .leading, spacing: d.v(12, 16)) {
             // An artist's photo is round, everything else's cover square.
             Artwork(url: item.thumbnail, cornerRadius: item.isArtist ? cover / 2 : 8,
@@ -528,6 +765,7 @@ struct TopResultCard: View {
                         .font(.system(size: d.v(22, 26), weight: .bold))
                         .lineLimit(2)
                     if item.explicit { ExplicitBadge() }
+                    if hidden { DislikedMark() }
                 }
                 HStack(spacing: 8) {
                     // What it is, as a small tag ("Sanatçı", "Single", "Şarkı").
@@ -563,8 +801,10 @@ struct TopResultCard: View {
             }
         }
         .animation(.soft, value: hover)
+        .opacity(hidden && !hover ? HiddenFade.opacity : 1)
+        .animation(.soft, value: hidden)
         .contentShape(Rectangle())
-        .onHover { h in withAnimation(.easeOut(duration: 0.15)) { hover = h } }
+        .onHover { h in if hover != h { withAnimation(.easeOut(duration: 0.15)) { hover = h } } }
         .onTapGesture { app.open(item) }
         .contextMenu { ItemMenu(item: item) }
     }

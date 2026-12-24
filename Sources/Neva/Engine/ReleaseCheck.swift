@@ -26,13 +26,30 @@ final class ReleaseCheck {
     /// videoId → distributor ("" when its description names none).
     @ObservationIgnored private var distributorOf: [String: String] = [:]
     /// "artistId|distributor", lower-cased distributor.
-    @ObservationIgnored private var flagged: Set<String>
-    private static let flaggedKey = "fakeReleaseSources"
+    @ObservationIgnored private var flagged: Set<String> = []
+    private let defaults: UserDefaults
+    private let lookup: @MainActor ([String]) async -> [String: String?]
+    private var scope: AccountScope = .pending
+    private var generation = 0
 
-    private init() {
-        flagged = Set(UserDefaults.standard.stringArray(forKey: Self.flaggedKey) ?? [])
-        // An earlier version's "trusted" list is no longer used.
-        UserDefaults.standard.removeObject(forKey: "trustedReleaseSources")
+    init(defaults: UserDefaults = .standard,
+         lookup: @escaping @MainActor ([String]) async -> [String: String?] = { ids in
+             (try? await YTMusic.shared.call("distributors", ["videoIds": ids], as: [String: String?].self)) ?? [:]
+         }) {
+        self.defaults = defaults
+        self.lookup = lookup
+        defaults.removeObject(forKey: "trustedReleaseSources")
+    }
+
+    func activate(_ next: AccountScope) {
+        guard scope != next else { return }
+        generation += 1
+        scope = next
+        artistOf = [:]
+        clear = []
+        distributorOf = [:]
+        fakes = []
+        flagged = Set(next.key("fakeReleaseSources").flatMap { defaults.stringArray(forKey: $0) } ?? [])
     }
 
     private static func source(_ artistId: String, _ distributor: String) -> String {
@@ -61,12 +78,14 @@ final class ReleaseCheck {
     /// The items not from a marked distributor. Only releases (singles, EPs, albums) of
     /// artists with a mark are looked at; everything else stays as it is.
     func keepOwn(_ items: [MediaItem]) async -> [MediaItem] {
+        let expected = generation
         let looked = items.filter { $0.kind == .album && (artistId(for: $0).map(hasMarks) ?? false) }
         let started = Date()
         if !looked.isEmpty {
             EngineLog.write("Sahte çıkış denetimi: \(min(looked.count, 20)) çıkış bakılıyor")
         }
         await judge(Array(looked.prefix(20)), artistId: nil)
+        guard expected == generation, !Task.isCancelled else { return [] }
         // Diagnostics: the bell (and the home page) wait for this.
         let took = Date().timeIntervalSince(started)
         if took > 3 {
@@ -90,11 +109,13 @@ final class ReleaseCheck {
     @ObservationIgnored private let gate = AsyncSemaphore(4)
 
     private func judge(_ items: [MediaItem], artistId: String?) async {
+        let expected = generation
         await withTaskGroup(of: Void.self) { group in
             for item in items {
                 group.addTask { @MainActor in
                     await self.gate.wait()
                     defer { self.gate.signal() }
+                    guard expected == self.generation, !Task.isCancelled else { return }
                     await self.judge(item, artistId: artistId)
                 }
             }
@@ -105,7 +126,8 @@ final class ReleaseCheck {
         let key = item.recommendationKey
         if let artistId { artistOf[key] = artistId }
         guard !fakes.contains(key), !clear.contains(key) else { return }
-        guard let found = await source(of: item) else { return }
+        let expected = generation
+        guard let found = await source(of: item), expected == generation, !Task.isCancelled else { return }
         // Kept for every item, so a mark made or taken off later looks at it again.
         artistOf[key] = found.artist
         if flagged.contains(Self.source(found.artist, found.distributor)) {
@@ -116,18 +138,21 @@ final class ReleaseCheck {
     }
 
     /// "Sahte / Bu Sanatçıya Ait Değil": the item's distributor is not the artist's.
-    func markFake(_ item: MediaItem) async {
-        guard let found = await source(of: item) else { return }
+    func markFake(_ item: MediaItem) async -> Bool {
+        let expected = generation
+        guard let found = await source(of: item), expected == generation, !Task.isCancelled else { return false }
+        artistOf[item.recommendationKey] = found.artist
         flagged.insert(Self.source(found.artist, found.distributor))
         save()
         clear = clear.filter { artistOf[$0] != found.artist }
         fakes.insert(item.recommendationKey)
-        EngineLog.write("Sahte olarak işaretlendi: \(item.title) — \(found.distributor)")
+        return true
     }
 
     /// "Sahte İşaretini Kaldır": the item's distributor is the artist's after all.
     func unmark(_ item: MediaItem) async {
-        guard let found = await source(of: item) else { return }
+        let expected = generation
+        guard let found = await source(of: item), expected == generation, !Task.isCancelled else { return }
         let source = Self.source(found.artist, found.distributor)
         flagged.remove(source)
         save()
@@ -137,25 +162,28 @@ final class ReleaseCheck {
     }
 
     private func save() {
-        UserDefaults.standard.set(Array(flagged), forKey: Self.flaggedKey)
+        if let key = scope.key("fakeReleaseSources") { defaults.set(Array(flagged), forKey: key) }
     }
 
     /// The artist and who delivered the item: a song's own, a release's first song's.
     private func source(of item: MediaItem) async -> (artist: String, distributor: String)? {
-        guard let artist = artistId(for: item) else { return nil }
+        let expected = generation
+        guard !Task.isCancelled, let artist = artistId(for: item) else { return nil }
         var videoId = item.videoId
         if videoId == nil, item.kind == .album, let id = item.browseId {
             let page = try? await YTMusic.shared.page(for: BrowseTarget(browseId: id, params: nil, kind: .album, title: item.title))
             videoId = page?.sections.flatMap(\.items).first(where: \.isTrack)?.videoId
         }
-        guard let v = videoId, let distributor = await distributors([v])[v] else { return nil }
+        guard expected == generation, !Task.isCancelled, let v = videoId, let distributor = await distributors([v])[v] else { return nil }
         return (artist, distributor)
     }
 
     private func distributors(_ ids: [String]) async -> [String: String] {
         let missing = Array(Set(ids.filter { distributorOf[$0] == nil }))
         if !missing.isEmpty {
-            let found = (try? await YTMusic.shared.call("distributors", ["videoIds": missing], as: [String: String?].self)) ?? [:]
+            let expected = generation
+            let found = await lookup(missing)
+            guard expected == generation, !Task.isCancelled else { return [:] }
             for (v, d) in found { distributorOf[v] = d ?? "" }
         }
         var out: [String: String] = [:]

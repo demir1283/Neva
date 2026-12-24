@@ -282,8 +282,10 @@ struct WindowRegistrar: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {}
 }
 
-/// The app's language: Turkish when the Mac (or the choice in Settings) is Turkish,
-/// otherwise English. Every piece of text the app writes itself goes through `M.t`.
+/// The app's language: the first of the Mac's languages (or the choice in Settings) that it
+/// speaks (AppLanguage), otherwise English. Every piece of text the app writes itself goes
+/// through `M.t`, in Turkish and English; the other languages' texts are found by the
+/// English one (Resources/lang). A new text needs its line there too: the tests say so.
 ///
 /// The choice in Settings is stored as this app's own "AppleLanguages", the standard
 /// per-app language setting, so the system's menus (Edit, View, Window, Help — through
@@ -292,11 +294,12 @@ struct WindowRegistrar: NSViewRepresentable {
 enum M {
     private static let key = "AppleLanguages"
 
-    /// "tr" or "en" when chosen in Settings; nil follows the system.
+    /// The language's tag ("tr", "pt-BR") when chosen in Settings; nil follows the system.
     static var chosen: String? {
         get {
             let domain = UserDefaults.standard.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "")
-            return (domain?[key] as? [String])?.first
+            // Also set in the Mac's own settings, there with a region ("es-ES").
+            return (domain?[key] as? [String])?.first.map { AppLanguage.of($0)?.tag ?? $0 }
         }
         set {
             if let newValue { UserDefaults.standard.set([newValue], forKey: key) }
@@ -307,15 +310,32 @@ enum M {
     /// The choice the app was launched with.
     static let launchedChoice: String? = chosen
 
-    static let turkish: Bool = {
-        let lang = Locale.preferredLanguages.first ?? Locale.current.identifier
-        return lang.lowercased().hasPrefix("tr")
-    }()
+    static let language = AppLanguage.preferred(Locale.preferredLanguages)
+    static var turkish: Bool { language == .tr }
 
-    static func t(_ tr: String, _ en: String) -> String { turkish ? tr : en }
+    /// The texts of a language other than Turkish and English; read once.
+    static let translations = Translations.load(language)
 
-    /// "1 song" / "3 songs" for English; Turkish nouns stay singular after a number.
-    static func count(_ n: Int, _ one: String, _ many: String) -> String { "\(n) \(n == 1 ? one : many)" }
+    static func t(_ tr: Phrase, _ en: Phrase) -> String {
+        if turkish { return tr.text }
+        guard let found = translations?.phrases[en.template] else { return en.text }
+        return Translations.fill(found, en.values)
+    }
+
+    /// The same for texts that don't stand in the call itself (Greeting's lines).
+    static func line(_ tr: String, _ en: String) -> String {
+        turkish ? tr : (translations?.phrases[en] ?? en)
+    }
+
+    /// "1 song" / "3 songs", for the English side of `t`; in the app's language when it is
+    /// neither English nor Turkish (Turkish nouns stay singular after a number: its side
+    /// says so itself).
+    static func count(_ n: Int, _ one: String, _ many: String) -> String {
+        if let forms = translations?.counts["\(one)|\(many)"], !forms.isEmpty {
+            return Translations.fill(forms[min(language.form(n), forms.count - 1)], [String(n)])
+        }
+        return "\(n) \(n == 1 ? one : many)"
+    }
 
     /// Quits the app and opens it again. A small shell waits until this copy has really
     /// quit before opening the app, so two copies are never open at once (and if quitting
@@ -404,7 +424,7 @@ struct AppCommands: Commands {
                 .keyboardShortcut("r", modifiers: .command)
             Button(M.t("YouTube Music'i Tarayıcıda Aç", "Open YouTube Music in Browser")) { NSWorkspace.shared.open(YTMusic.homeURL) }
                 .keyboardShortcut("y", modifiers: [.command, .shift])
-            Button(M.t("Kitaplığı Yenile", "Refresh Library")) { Task { await model.engine.loadLibrary() } }
+            Button(M.t("Kitaplığı Yenile", "Refresh Library")) { model.engine.accountTask.start { _ in await model.engine.loadLibrary() } }
             Button(M.t("Bağlantıyı Yeniden Kur", "Reconnect")) { model.engine.reloadHome() }
         }
     }

@@ -67,19 +67,30 @@ final class SearchSuggestionModel {
             rows = []
             return
         }
-        task = Task { [weak self] in
+        task = engine.accountTask.start { [weak self] account in
             try? await Task.sleep(nanoseconds: 150_000_000)
-            guard !Task.isCancelled else { return }
+            guard account.isCurrent else { return }
             let found: SearchSuggestions
             do {
                 found = try await engine.searchSuggestions(q)
             } catch {
+                guard account.isCurrent else { return }
                 EngineLog.write("Öneriler \"\(q)\": alınamadı — \(error.localizedDescription)")
                 return
             }
-            guard !Task.isCancelled, let self, self.query == q else { return }
+            guard account.isCurrent, let self, self.query == q else { return }
             self.rows = found.suggestions.map(Row.text) + found.items.map(Row.item)
         }
+    }
+
+    func resetAccount() {
+        task?.cancel()
+        task = nil
+        query = ""
+        rows = []
+        selection = nil
+        picked = nil
+        dismissed = true
     }
 
     func dismiss() {
@@ -159,7 +170,7 @@ enum SearchField {
 
     /// Whether `object` (a text-editing notification's sender) is the search field: the
     /// one text field outside the window's content, up in the toolbar.
-    static func isSearchField(_ object: Any?) -> Bool {
+    @MainActor static func isSearchField(_ object: Any?) -> Bool {
         guard let field = object as? NSTextField, let window = field.window else { return false }
         if field.placeholderString == placeholder || field.placeholderAttributedString?.string == placeholder { return true }
         guard let content = window.contentView else { return false }
@@ -309,7 +320,7 @@ private struct SearchSuggestionList: View {
                 }
                 SuggestionRow(row: row, query: model.query, selected: model.selection == i,
                               play: model.canPlay(i) ? { model.play(i, app: app) } : nil)
-                    .onHover { if $0 { model.selection = i } }
+                    .onHover { if $0, model.selection != i { model.selection = i } }
                     .onTapGesture { model.pick(i, app: app) }
             }
         }
@@ -368,11 +379,17 @@ private struct SuggestionRow: View {
                 }
             }
         }
+        .opacity(isHidden && !selected ? HiddenFade.opacity : 1)
         .padding(.horizontal, 8)
         .frame(height: isItem ? SearchSuggestionModel.itemRow : SearchSuggestionModel.textRow)
         .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
             .fill(selected ? Color.brand.opacity(0.18) : Color.clear))
         .contentShape(Rectangle())
+    }
+
+    private var isHidden: Bool {
+        guard case .item(let item) = row else { return false }
+        return YTMusic.shared.hiddenContent.hides(item)
     }
 
     private var isItem: Bool {

@@ -36,12 +36,12 @@ enum StreamError: LocalizedError {
 /// Asks YouTube for the audio stream of a video the way its own apps do, and picks the
 /// best stream AVPlayer can play as-is (AAC in MP4, or HLS). Nothing is re-encoded.
 enum StreamResolver {
-    private struct Client {
+    private struct Client: Sendable {
         let name: String
         let id: String
         let version: String
         let userAgent: String
-        let extra: [String: Any]
+        let extra: [String: any Sendable]
     }
 
     // Clients that return ready-to-play URLs (no signature deciphering needed).
@@ -66,7 +66,9 @@ enum StreamResolver {
 
     @MainActor
     /// `bridge`: the data script (NativeCore), or a stand-in in tests.
-    static func resolveSigned(videoId: String, bridge: any BridgeTransport, playerJS: URL?, sts: Int?) async throws -> ResolvedStream {
+    /// `regular`: from regular YouTube, for videos YouTube Music doesn't play.
+    static func resolveSigned(videoId: String, bridge: any BridgeTransport, playerJS: URL?, sts: Int?,
+                              regular: Bool = false) async throws -> ResolvedStream {
         var sts = sts
         if let playerJS {
             let s = try await SigSolver.shared.prepare(playerURL: playerJS)
@@ -74,7 +76,9 @@ enum StreamResolver {
         }
         var args: [String: Any] = ["videoId": videoId]
         if let sts { args["sts"] = sts }
-        let data = try await bridge.decoded("playerData", argsJSON: try bridgeArguments(args), as: PlayerData.self)
+        try Task.checkCancellation()
+        let data = try await bridge.decoded(regular ? "ytPlayerData" : "playerData", argsJSON: try bridgeArguments(args), as: PlayerData.self)
+        try Task.checkCancellation()
         if data.status != "OK" {
             throw StreamError.unplayable(data.reason.isEmpty ? data.status : data.reason)
         }
@@ -108,6 +112,7 @@ enum StreamResolver {
         let n = comps.queryItems?.first(where: { $0.name == "n" })?.value
         if n != nil || sig != nil {
             guard playerJS != nil else { throw StreamError.unplayable(M.t("Oynatıcı betiği bulunamadı", "Player script not found")) }
+            try Task.checkCancellation()
             let solved = try await SigSolver.shared.solve(n: n, sig: sig)
             // Keep YouTube's own encoding for every other parameter.
             var items = comps.percentEncodedQueryItems ?? []
@@ -129,11 +134,13 @@ enum StreamResolver {
             let kbps = Int((Double(best.averageBitrate > 0 ? best.averageBitrate : best.bitrate) / 1000).rounded())
             label = "AAC \(kbps) kbps"
         }
+        let site = regular ? "https://www.youtube.com" : YTAuth.origin
         let headers = [
             "User-Agent": YTAuth.userAgent,
-            "Origin": YTAuth.origin,
-            "Referer": YTAuth.origin + "/",
+            "Origin": site,
+            "Referer": site + "/",
         ]
+        if let client = data.client { EngineLog.write("Akış (YouTube) \(videoId): \(client)") }
         var stream = ResolvedStream(url: url, headers: headers, label: label, duration: duration,
                                     expires: expiry(of: url.absoluteString))
         stream.source = "signed"
@@ -148,6 +155,7 @@ enum StreamResolver {
     static func resolve(videoId: String, visitorData: String?) async throws -> ResolvedStream {
         var lastError: Error = StreamError.noFormat
         for client in clients {
+            try Task.checkCancellation()
             do {
                 return try await resolve(videoId: videoId, visitorData: visitorData, client: client)
             } catch is CancellationError {
@@ -187,6 +195,7 @@ enum StreamResolver {
         req.setValue("https://www.youtube.com", forHTTPHeaderField: "Origin")
         if let visitorData { req.setValue(visitorData, forHTTPHeaderField: "X-Goog-Visitor-Id") }
 
+        try Task.checkCancellation()
         let (data, _) = try await session.data(for: req)
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             throw StreamError.noFormat
@@ -230,6 +239,7 @@ enum StreamResolver {
         if let m = streaming["hlsManifestUrl"] as? String, let master = URL(string: m) {
             var req = URLRequest(url: master)
             req.setValue(client.userAgent, forHTTPHeaderField: "User-Agent")
+            try Task.checkCancellation()
             if let result = try? await session.data(for: req),
                let pick = bestAudioRendition(in: String(decoding: result.0, as: UTF8.self), base: master) {
                 return ResolvedStream(url: pick, headers: headers, label: "AAC (HLS)",

@@ -6,17 +6,20 @@ import SwiftUI
 struct InboxPanel: View {
     @Environment(AppModel.self) private var app
     @Environment(\.density) private var d
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let maxHeight: CGFloat
 
     var body: some View {
         let inbox = Inbox.shared
+        let spin = inbox.loading && AppActivity.shared.isVisible && !reduceMotion
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(M.t("Bildirimler", "Notifications"))
                         .font(.system(size: 15, weight: .bold))
-                    Text(M.t("Son \(PersonalHome.notificationDays) gün · YouTube ve YouTube Music",
-                             "Last \(PersonalHome.notificationDays) days · YouTube and YouTube Music"))
+                        .accessibilityAddTraits(.isHeader)
+                    Text(M.t("Son \(HomeNotifications.notificationDays) gün · YouTube ve YouTube Music",
+                             "Last \(HomeNotifications.notificationDays) days · YouTube and YouTube Music"))
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 }
@@ -24,9 +27,9 @@ struct InboxPanel: View {
                 ToolbarIconButton(system: "arrow.clockwise", size: 12, help: M.t("Yenile", "Refresh")) {
                     Task { await inbox.refresh() }
                 }
-                .rotationEffect(.degrees(inbox.loading ? 360 : 0))
-                .animation(inbox.loading ? .linear(duration: 1).repeatForever(autoreverses: false) : .soft,
-                           value: inbox.loading)
+                .rotationEffect(.degrees(spin ? 360 : 0))
+                .animation(spin ? .linear(duration: 1).repeatForever(autoreverses: false) : .soft,
+                           value: spin)
                 .disabled(inbox.loading)
             }
             .padding(.horizontal, 16)
@@ -68,8 +71,8 @@ struct InboxPanel: View {
             }
             .padding(12)
         } else if inbox.items.isEmpty {
-            note("bell", M.t("Son \(PersonalHome.notificationDays) günde yeni bir şey yok.",
-                             "Nothing new in the last \(PersonalHome.notificationDays) days."))
+            note("bell", M.t("Son \(HomeNotifications.notificationDays) günde yeni bir şey yok.",
+                             "Nothing new in the last \(HomeNotifications.notificationDays) days."))
         } else {
             // A few rows: just the rows. More than fit: they scroll.
             ViewThatFits(in: .vertical) {
@@ -154,12 +157,14 @@ private struct InboxRow: View {
         .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
             .fill(Color.primary.opacity(hover ? 0.07 : 0)))
         .contentShape(Rectangle())
-        .onHover { h in withAnimation(.easeOut(duration: 0.15)) { hover = h } }
+        .onHover { h in if hover != h { withAnimation(.easeOut(duration: 0.15)) { hover = h } } }
         .onTapGesture {
             app.closeInbox()
             app.open(item)
         }
         .contextMenu { ItemMenu(item: item) }
         .help(item.title)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityValue(isNew ? M.t("Yeni", "New") : "")
     }
 }

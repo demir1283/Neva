@@ -131,6 +131,33 @@ test("a channel's photo is its avatar, asked for large", async () => {
   assert.equal(r.UCx, 'https://yt3.ggpht.com/abc=s512-c-k-c0x00ffffff-no-rj');
 });
 
+test('channel pictures: a 429 leaves the rest for later', async () => {
+  const bridge = loadBridge({}, loggedIn);
+  const asked = [];
+  let open = 0, most = 0;
+  globalThis.__nativeHttp = (url, method, headers, body, auth, ok) => {
+    const id = JSON.parse(body).browseId;
+    asked.push(id);
+    most = Math.max(most, ++open);
+    setTimeout(() => { open--; ok(id === 'UC5' ? 429 : 200, '{}'); }, 1);
+  };
+  const ids = Array.from({ length: 30 }, (_, i) => `UC${i}`);
+  const r = JSON.parse(await bridge.call('channelPhotos', JSON.stringify({ ids })));
+  assert.equal(most, 4);
+  assert.ok(asked.length <= 9, `${asked.length} asked`);
+  assert.equal(Number(r._busy), 30 - asked.length);
+  assert.match(r._why, /429/);
+  assert.ok(!('UC5' in r));
+  assert.ok('UC0' in r);
+});
+
+test('channel pictures: all are read when YouTube answers', async () => {
+  const bridge = loadBridge({ metadata: {} }, loggedIn);
+  const ids = Array.from({ length: 12 }, (_, i) => `UC${i}`);
+  const r = JSON.parse(await bridge.call('channelPhotos', JSON.stringify({ ids })));
+  assert.deepEqual(Object.keys(r).sort(), ids.sort());
+});
+
 test('a channel without a picture is left empty', async () => {
   const bridge = loadBridge({ metadata: {} }, loggedIn);
   const r = JSON.parse(await bridge.call('channelPhotos', JSON.stringify({ ids: ['UCy'] })));
@@ -594,6 +621,9 @@ test("a 1001Tracklists page's songs are read with their times, mashup parts left
     [[0, 'Argy & SOLANCE - Assunto'], [245, 'Argy - Follow The Echo'], [-1, 'Goom Gum - March'], [610, 'ID - ID']]);
 });
 
+// The set's video, as a list page holds it.
+const tlVideo = (id) => `<meta itemprop="embedUrl" content="https://www.youtube.com/embed/${id}">`;
+
 function loadWithHttp(routes) {
   globalThis.window = globalThis;
   delete globalThis.__ytmusic;
@@ -611,7 +641,7 @@ function loadWithHttp(routes) {
 }
 
 test('a set with nothing on YouTube is looked up on 1001Tracklists by its address', async () => {
-  const page = tlRow('tlpTog', 'One - A', 0, '00:00') + tlRow('tlpTog', 'Two - B', 300, '05:00') + tlRow('tlpTog', 'Three - C', 600, '10:00');
+  const page = tlVideo('9HnbBwI-uCI') + tlRow('tlpTog', 'One - A', 0, '00:00') + tlRow('tlpTog', 'Two - B', 300, '05:00') + tlRow('tlpTog', 'Three - C', 600, '10:00');
   const { bridge, asked } = loadWithHttp([
     [(u) => u.includes('search/result.php'), () => [200, '<div class="bItm "><a href="/tracklist/2abc/argy-set.html">Argy</a></div>']],
     [(u) => u.includes('/tracklist/2abc/'), () => [200, page]],
@@ -624,6 +654,17 @@ test('a set with nothing on YouTube is looked up on 1001Tracklists by its addres
   assert.match(search.body, /main_search=https%3A%2F%2Fwww\.youtube\.com%2Fwatch%3Fv%3D9HnbBwI-uCI/);
   // Nothing of the account goes there.
   assert.ok(asked.filter((a) => a.url.includes('1001tracklists')).every((a) => !a.auth));
+});
+
+test("another set's list, found for a video 1001Tracklists doesn't know, is not used", async () => {
+  const page = tlVideo('zzzzzzzzzzz') + tlRow('tlpTog', 'One - A', 0, '00:00') + tlRow('tlpTog', 'Two - B', 300, '05:00') + tlRow('tlpTog', 'Three - C', 600, '10:00');
+  const { bridge } = loadWithHttp([
+    [(u) => u.includes('search/result.php'), () => [200, '<div class="bItm "><a href="/tracklist/2abc/other.html">Other</a></div>']],
+    [(u) => u.includes('/tracklist/2abc/'), () => [200, page]],
+  ]);
+  const r = JSON.parse(await bridge.call('tracklist', JSON.stringify({ videoId: 'fffffffffff', duration: 3600 })));
+  assert.equal(r.entries.length, 0);
+  assert.match(r.why, /bu videonun değil/);
 });
 
 test('when 1001Tracklists asks to slow down, it is left alone for a while', async () => {
@@ -639,7 +680,7 @@ test('when 1001Tracklists asks to slow down, it is left alone for a while', asyn
 });
 
 test("a 1001Tracklists page answered with 206 is still read", async () => {
-  const page = tlRow('tlpTog', 'One - A', 0, '00:00') + tlRow('tlpTog', 'Two - B', 300, '05:00') + tlRow('tlpTog', 'Three - C', 600, '10:00');
+  const page = tlVideo('ccccccccccc') + tlRow('tlpTog', 'One - A', 0, '00:00') + tlRow('tlpTog', 'Two - B', 300, '05:00') + tlRow('tlpTog', 'Three - C', 600, '10:00');
   const { bridge } = loadWithHttp([
     [(u) => u.includes('search/result.php'), () => [200, '<div class="bItm "><a href="/tracklist/2abc/argy-set.html">Argy</a></div>']],
     [(u) => u.includes('/tracklist/2abc/'), () => [206, page]],
@@ -693,7 +734,7 @@ test("a 1001Tracklists page's times reach its rows through the song block inside
 });
 
 test('a 1001Tracklists list with few times is shown numbered, in its order', async () => {
-  const page = tlRow('tlpTog', 'One - A', 0, '') + tlRow('tlpTog', 'Two - B', 0, '') + tlRow('tlpTog', 'Three - C', 1172, '19:32')
+  const page = tlVideo('ddddddddddd') + tlRow('tlpTog', 'One - A', 0, '') + tlRow('tlpTog', 'Two - B', 0, '') + tlRow('tlpTog', 'Three - C', 1172, '19:32')
     + tlRow('tlpTog', 'Four - D', 0, '');
   const { bridge } = loadWithHttp([
     [(u) => u.includes('search/result.php'), () => [200, '<div class="bItm "><a href="/tracklist/2abc/x.html">X</a></div>']],
@@ -706,7 +747,7 @@ test('a 1001Tracklists list with few times is shown numbered, in its order', asy
 });
 
 test('a list with times further down the comments comes before 1001Tracklists\' list without times', async () => {
-  const untimedPage = tlRow('tlpTog', 'One - A', 0, '') + tlRow('tlpTog', 'Two - B', 0, '') + tlRow('tlpTog', 'Three - C', 0, '');
+  const untimedPage = tlVideo('eeeeeeeeeee') + tlRow('tlpTog', 'One - A', 0, '') + tlRow('tlpTog', 'Two - B', 0, '') + tlRow('tlpTog', 'Three - C', 0, '');
   const more = (token) => ({ continuationItemRenderer: { continuationEndpoint: { continuationCommand: { token } } } });
   const commentsPage = (k, text) => JSON.stringify({
     onResponseReceivedEndpoints: [{ appendContinuationItemsAction: { continuationItems: [{ commentThreadRenderer: {} }, more(`c${k + 1}`)] } }],
@@ -739,10 +780,277 @@ test('a list with times further down the comments comes before 1001Tracklists\' 
   assert.equal(asked.filter((a) => a.url.includes('search/result.php')).length, 1);
 });
 
+// --- Video durations for wide 16:9 video cards that came without a length.
+
+test('videoDurations reads each unique video length and records null when missing', async () => {
+  globalThis.window = globalThis;
+  delete globalThis.__ytmusic;
+  const asked = [];
+  globalThis.__nativeHttp = (url, method, headers, body, auth, ok) => {
+    const b = JSON.parse(body || '{}');
+    asked.push(b.videoId);
+    if (b.videoId === 'aaaaaaaaaaa') {
+      ok(200, JSON.stringify({ contents: { x: { playlistPanelRenderer: { contents: [
+        { playlistPanelVideoRenderer: { videoId: 'aaaaaaaaaaa', lengthText: { runs: [{ text: '1:02:33' }] } } },
+      ] } } } }));
+    } else if (b.videoId === 'bbbbbbbbbbb') {
+      ok(200, JSON.stringify({ contents: { x: { playlistPanelRenderer: { contents: [
+        { playlistPanelVideoRenderer: { videoId: 'bbbbbbbbbbb' } },
+      ] } } } }));
+    } else {
+      ok(500, 'error');
+    }
+  };
+  globalThis.ytcfg = { get: (k) => loggedIn[k] };
+  (0, eval)(source);
+  const r = JSON.parse(await globalThis.__ytmusic.call('videoDurations',
+    JSON.stringify({ videoIds: ['aaaaaaaaaaa', 'aaaaaaaaaaa', 'bbbbbbbbbbb', 'ccccccccccc'] })));
+  assert.deepEqual(asked.sort(), ['aaaaaaaaaaa', 'bbbbbbbbbbb', 'ccccccccccc']);
+  assert.deepEqual(r, { aaaaaaaaaaa: '1:02:33', bbbbbbbbbbb: null });
+});
+
 test("who delivered a song to YouTube is read from its description", async () => {
   const bridge = loadBridge({}, loggedIn);
   const d = (t) => bridge.call('distributorOf', JSON.stringify({ text: t })).then(JSON.parse);
   assert.equal(await d('Provided to YouTube by DistroKid\n\nOrman · Nun Sultan\n\n℗ 2025 Nun Sultan'), 'DistroKid');
   assert.equal(await d('Provided to YouTube by Eglence Fabrikasi\n\nDöngü · Nun Sultan'), 'Eglence Fabrikasi');
   assert.equal(await d('Official video. Follow us!'), null);
+});
+
+// --- Watch queue: starting the clicked song or music video instead of track #1.
+
+const panelItem = (videoId, extra = {}) => ({
+  playlistPanelVideoRenderer: Object.assign({ videoId, title: { runs: [{ text: videoId }] }, lengthText: { runs: [{ text: '3:00' }] } }, extra),
+});
+
+test('watchQueue prefers requested videoId over mismatched selected row', async () => {
+  const bridge = loadBridge({ contents: { x: { playlistPanelRenderer: { playlistId: 'PLtest', contents: [
+    panelItem('track1', { selected: true }),
+    panelItem('track2'),
+    panelItem('track3'),
+  ] } } } }, loggedIn);
+  const r = JSON.parse(await bridge.call('watchQueue', JSON.stringify({
+    endpoint: { watchEndpoint: { videoId: 'track3', playlistId: 'PLtest' } },
+  })));
+  assert.equal(r.current, 2);
+});
+
+test('watchQueue matches clicked music video inside counterpart alt row', async () => {
+  const bridge = loadBridge({ contents: { x: { playlistPanelRenderer: { playlistId: 'PLtest', contents: [
+    panelItem('track1', { selected: true }),
+    panelItem('track2'),
+    { playlistPanelVideoWrapperRenderer: {
+      primaryRenderer: panelItem('audio3'),
+      counterpart: [{ counterpartRenderer: panelItem('video3') }],
+    } },
+  ] } } } }, loggedIn);
+  const r = JSON.parse(await bridge.call('watchQueue', JSON.stringify({
+    endpoint: { watchEndpoint: { videoId: 'video3', playlistId: 'PLtest' } },
+  })));
+  assert.equal(r.current, 2);
+  assert.equal(r.items[2].videoId, 'audio3');
+});
+
+test('watchQueue matches exact playlist occurrence via playlistSetVideoId', async () => {
+  const bridge = loadBridge({ contents: { x: { playlistPanelRenderer: { playlistId: 'PLtest', contents: [
+    panelItem('dup1', { selected: true, playlistSetVideoId: 'setA' }),
+    panelItem('other'),
+    panelItem('dup1', { playlistSetVideoId: 'setB' }),
+  ] } } } }, loggedIn);
+  const r = JSON.parse(await bridge.call('watchQueue', JSON.stringify({
+    endpoint: { watchEndpoint: { videoId: 'dup1', playlistId: 'PLtest', playlistSetVideoId: 'setB' } },
+  })));
+  assert.equal(r.current, 2);
+});
+
+test('watchQueue retries without params/index/playlistSetVideoId when videoId is missing from first answer', async () => {
+  const bodies = [];
+  globalThis.window = globalThis;
+  delete globalThis.__ytmusic;
+  globalThis.__nativeHttp = (url, method, headers, body, auth, ok) => {
+    const b = JSON.parse(body || '{}');
+    bodies.push(b);
+    if (bodies.length === 1) {
+      ok(200, JSON.stringify({ contents: { x: { playlistPanelRenderer: { playlistId: 'PLtest', contents: [
+        panelItem('track1', { selected: true }),
+        panelItem('track2'),
+      ] } } } }));
+    } else {
+      ok(200, JSON.stringify({ contents: { x: { playlistPanelRenderer: { playlistId: 'PLtest', contents: [
+        panelItem('track1'),
+        panelItem('track2'),
+        panelItem('track3', { selected: true }),
+      ] } } } }));
+    }
+  };
+  globalThis.ytcfg = { get: (k) => loggedIn[k] };
+  (0, eval)(source);
+  const r = JSON.parse(await globalThis.__ytmusic.call('watchQueue', JSON.stringify({
+    endpoint: { watchEndpoint: { videoId: 'track3', playlistId: 'PLtest', index: 2, params: 'wAEB', playlistSetVideoId: 'stale' } },
+  })));
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[1].index, undefined);
+  assert.equal(bodies[1].params, undefined);
+  assert.equal(bodies[1].playlistSetVideoId, undefined);
+  assert.equal(r.current, 2);
+});
+
+// --- YouTube writes ages and counts in the app's language.
+
+const ages = [
+  ['tr', '3 gün önce', 3], ['en', '2 weeks ago', 14], ['de', 'vor 3 Tagen', 3], ['de', 'vor 1 Monat', 30],
+  ['es', 'hace 3 días', 3], ['es', 'hace 2 meses', 60], ['es', 'hace 1 mes', 30], ['fr', 'il y a 3 jours', 3], ['fr', 'il y a 1 an', 365],
+  ['fr', 'il y a 2 mois', 60], ['it', '3 giorni fa', 3], ['it', '2 mesi fa', 60], ['it', '5 minuti fa', 5 / 1440],
+  ['pt', 'há 3 dias', 3], ['pt', 'há 1 mês', 30], ['ru', '3 дня назад', 3], ['ru', '5 лет назад', 1825], ['ru', '2 месяца назад', 60],
+  ['ru', '5 минут назад', 5 / 1440], ['ja', '3 日前', 3], ['ja', '2 か月前', 60], ['ja', '2 週間前', 14], ['ja', '5 時間前', 5 / 24],
+  ['ko', '3일 전', 3], ['ko', '2개월 전', 60], ['ko', '2주 전', 14], ['ko', '5시간 전', 5 / 24],
+  ['en', '12K views', null], ['de', '3 Mio. Aufrufe', null], ['fr', '3 M de vues', null], ['pt', '3 mi de visualizações', null],
+  ['ru', '12 тыс. просмотров', null], ['ja', '12万 回視聴', null], ['ko', '조회수 12만회', null], ['es', '12 mil visualizaciones', null],
+];
+for (const [code, written, days] of ages) {
+  test(`${code}: "${written}" is ${days} days`, async () => {
+    const bridge = loadBridge({ x: [{ notificationRenderer: { shortMessage: { simpleText: 'A: B' }, sentTimeText: { simpleText: written },
+      navigationEndpoint: { watchEndpoint: { videoId: 'aaaaaaaaaaa' } } } }] }, loggedIn);
+    const r = JSON.parse(await bridge.call('ytNotifications', JSON.stringify({ days: 9999 })));
+    if (days == null) assert.equal(r.items[0].ageDays, null);
+    else assert.ok(Math.abs(r.items[0].ageDays - days) < 1e-9, String(r.items[0].ageDays));
+  });
+}
+
+const plays = [
+  ['4,3 Mn dinlenme', '4,3 Mn'], ['1.2M plays', '1.2M'], ['3 Mio. Aufrufe', '3 Mio.'], ['12.345 Wiedergaben', '12.345'],
+  ['3 M de reproducciones', '3 M'], ['12 mil visualizaciones', '12 mil'], ['3 M de vues', '3 M'], ['12 k écoutes', '12 k'],
+  ['3 Mln di riproduzioni', '3 Mln'], ['3 mi de reproduções', '3 mi'], ['1,2 млн просмотров', '1,2 млн'], ['3 тыс. прослушиваний', '3 тыс.'],
+  ['12万 回再生', '12万'], ['1.2億 回視聴', '1.2億'], ['조회수 1.2만회', '1.2만'], ['12만회 재생', '12만'],
+];
+for (const [written, count] of plays) {
+  test(`"${written}" counts ${count}`, async () => {
+    const bridge = loadBridge({ contents: { x: { musicShelfRenderer: { contents: [{ musicResponsiveListItemRenderer: {
+      playlistItemData: { videoId: 'aaaaaaaaaaa' },
+      flexColumns: ['Song', 'Justice', written].map((text) => (
+        { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text }] } } })) } }] } } } }, loggedIn);
+    const r = JSON.parse(await bridge.call('browse', JSON.stringify({ browseId: 'MPREb_x' })));
+    assert.equal(r.sections[0].items[0].plays, count);
+  });
+}
+
+test('the script speaks the language it is given', async () => {
+  const phrases = { 'Unknown command: {0}': 'Unbekannter Befehl: {0}' };
+  const bridge = loadBridge({}, null);
+  await bridge.call('bootstrap', JSON.stringify({ html: page, hasAuth: true, lang: 'de', region: 'DE', forceLang: 'de', ui: 'de', phrases }));
+  assert.equal(globalThis.ytcfg.get('INNERTUBE_CONTEXT').client.hl, 'de');
+  await assert.rejects(async () => bridge.call('nope', '{}'), /Unbekannter Befehl: nope/);
+});
+
+// --- The index of a playlist's songs.
+
+const songRow = (v, t) => ({ musicResponsiveListItemRenderer: {
+  playlistItemData: { videoId: v },
+  flexColumns: [{ musicResponsiveListItemFlexColumnRenderer: { text: { runs: [
+    { text: t, navigationEndpoint: { watchEndpoint: { videoId: v } } }] } } }] } });
+const nextToken = (token) => ({ continuationItemRenderer: { continuationEndpoint: { continuationCommand: { token } } } });
+
+async function indexOf(answers) {
+  const bridge = loadBridge({}, loggedIn);
+  globalThis.__nativeHttp = (url, method, headers, body, auth, ok) => {
+    const a = answers[JSON.parse(body).continuation || 'first'];
+    if (a) ok(200, JSON.stringify(a)); else ok(429, '{}');
+  };
+  return JSON.parse(await bridge.call('playlistIndex', JSON.stringify({ playlistId: 'LM' })));
+}
+
+test('playlist index: songs that only come on the next page are read', async () => {
+  const r = await indexOf({
+    first: { contents: { x: { musicPlaylistShelfRenderer: { contents: [nextToken('T1')] } } } },
+    T1: { onResponseReceivedActions: [{ appendContinuationItemsAction: { continuationItems: [songRow('a', 'A'), songRow('b', 'B')] } }] },
+  });
+  assert.deepEqual(r.tracks.map((t) => t.v), ['a', 'b']);
+  assert.equal(r.complete, true);
+  assert.equal(r.shape, null);
+});
+
+test('playlist index: a page that cannot be read is told', async () => {
+  const r = await indexOf({ first: { contents: { x: { musicPlaylistShelfRenderer: { contents: [songRow('a', 'A'), nextToken('T1')] } } } } });
+  assert.deepEqual(r.tracks.map((t) => t.v), ['a']);
+  assert.equal(r.complete, false);
+});
+
+test('playlist index: an answer without songs names its parts only', async () => {
+  const r = await indexOf({ first: { contents: { sectionListRenderer: { contents: [{ messageRenderer: { text: { simpleText: 'secret' } } }] } } } });
+  assert.equal(r.tracks.length, 0);
+  assert.equal(r.shape, 'sectionListRenderer,messageRenderer');
+});
+
+// --- Regular YouTube's players, for videos YouTube Music doesn't play.
+
+async function regular(answers) {
+  const bridge = loadBridge({}, loggedIn);
+  const asked = [];
+  globalThis.__nativeHttp = (url, method, headers, body, auth, ok) => {
+    const b = JSON.parse(body);
+    asked.push({ url, name: b.context.client.clientName, auth, sts: b.playbackContext.contentPlaybackContext.signatureTimestamp,
+      agent: JSON.parse(headers)['User-Agent'] });
+    const a = answers[b.context.client.clientName];
+    if (a) ok(200, JSON.stringify(a)); else ok(400, '{}');
+  };
+  const r = JSON.parse(await bridge.call('ytPlayerData', JSON.stringify({ videoId: 'vvvvvvvvvvv', sts: 20800 })));
+  return { r, asked };
+}
+const aac = { itag: 140, mimeType: 'audio/mp4; codecs="mp4a.40.2"', bitrate: 130000 };
+const playable = (formats, extra) => ({ playabilityStatus: { status: 'OK' }, videoDetails: { videoId: 'vvvvvvvvvvv', lengthSeconds: '200' },
+  streamingData: Object.assign({ adaptiveFormats: formats }, extra) });
+
+test('regular YouTube: the first player with a file is used, signed in', async () => {
+  const { r, asked } = await regular({ TVHTML5: playable([{ ...aac, signatureCipher: 's=x&url=https%3A%2F%2Fa' }]) });
+  assert.equal(r.status, 'OK');
+  assert.equal(r.client, 'TVHTML5');
+  assert.equal(r.formats[0].cipher, 's=x&url=https%3A%2F%2Fa');
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].auth, 'https://www.youtube.com');
+  assert.equal(asked[0].sts, 20800);
+  assert.match(asked[0].agent, /SMART-TV/);
+  assert.ok(asked[0].url.startsWith('https://www.youtube.com/youtubei/v1/player'));
+});
+
+test('regular YouTube: refusals and answers without a file lead to the next player', async () => {
+  const { r, asked } = await regular({
+    TVHTML5: { playabilityStatus: { status: 'UNPLAYABLE', reason: 'no' } },
+    WEB: playable([aac], { serverAbrStreamingUrl: 'https://s' }),
+    WEB_CREATOR: playable([{ ...aac, url: 'https://c' }]) });
+  assert.deepEqual(asked.map((a) => a.name), ['TVHTML5', 'WEB', 'WEB_CREATOR']);
+  assert.equal(r.client, 'WEB_CREATOR');
+});
+
+test('regular YouTube: when none plays it, each says why', async () => {
+  const { r } = await regular({ TVHTML5: { playabilityStatus: { status: 'UNPLAYABLE', reason: 'no' } }, WEB: playable([aac], { serverAbrStreamingUrl: 'https://s' }) });
+  assert.equal(r.status, 'NONE');
+  assert.equal(r.reason, 'TVHTML5: no, WEB: SABR, WEB_CREATOR: HTTP 400');
+});
+
+// --- Regular YouTube's search, for recordings YouTube Music doesn't have.
+
+test('YouTube search: videos only, with the next page', async () => {
+  const bridge = loadBridge({}, loggedIn);
+  const asked = [];
+  const video = (id) => ({ videoRenderer: { videoId: id, title: { runs: [{ text: id }] }, lengthText: { simpleText: '45:00' },
+    ownerText: { runs: [{ text: 'Someone' }] } } });
+  const more = (token) => ({ continuationItemRenderer: { continuationEndpoint: { continuationCommand: { token } } } });
+  globalThis.__nativeHttp = (url, method, headers, body, auth, ok) => {
+    const b = JSON.parse(body);
+    asked.push({ url, query: b.query, params: b.params, continuation: b.continuation });
+    ok(200, JSON.stringify(b.continuation
+      ? { onResponseReceivedCommands: [{ appendContinuationItemsAction: { continuationItems: [{ itemSectionRenderer: { contents: [video('ccccccccccc')] } }] } }] }
+      : { contents: { x: { contents: [{ itemSectionRenderer: { contents: [video('aaaaaaaaaaa'), video('bbbbbbbbbbb'), video('aaaaaaaaaaa')] } }, more('T1')] } } }));
+  };
+  const search = async (args) => JSON.parse(await bridge.call('ytSearch', JSON.stringify(args)));
+  const first = await search({ query: 'eski konser', long: false });
+  assert.deepEqual(first.items.map((i) => i.item.videoId), ['aaaaaaaaaaa', 'bbbbbbbbbbb']);
+  assert.equal(first.continuation, 'T1');
+  assert.equal(asked[0].params, 'EgIQAQ%3D%3D');
+  await search({ query: 'eski konser', long: true });
+  assert.equal(asked[1].params, 'EgIYAg%3D%3D');
+  const next = await search({ query: 'eski konser', long: false, token: 'T1' });
+  assert.deepEqual(next.items.map((i) => i.item.videoId), ['ccccccccccc']);
+  assert.equal(next.continuation, null);
+  assert.deepEqual([asked[2].query, asked[2].continuation], [undefined, 'T1']);
 });

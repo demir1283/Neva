@@ -15,8 +15,10 @@ struct WebSheet: View {
             HStack(spacing: 10) {
                 Image(systemName: "person.crop.circle")
                     .foregroundStyle(Color.brand)
+                    .accessibilityHidden(true)
                 Text(M.t("YouTube Music'te oturum aç", "Sign in to YouTube Music"))
                     .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
                 Spacer()
                 Button(M.t("Kapat", "Close")) {
                     app.engine.webSheet = nil
@@ -138,5 +140,12 @@ struct SheetWebView: NSViewRepresentable {
 
     func updateNSView(_ nsView: WKWebView, context: Context) {
         context.coordinator.onFinishing = onFinishing
+    }
+
+    static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
+        coordinator.onFinishing = { _ in }
+        nsView.stopLoading()
+        nsView.navigationDelegate = nil
+        nsView.uiDelegate = nil
     }
 }

@@ -372,11 +372,20 @@ final class Updater {
         [ -n "$APP" ] || APP="$(cd "$MNT" && ls -d *.app 2>/dev/null | head -1)"
         [ -n "$APP" ] || { echo "Disk görüntüsünde uygulama yok"; exit 3; }
         NEW="$DIR/$APP"
+        if [ -e "$DIR/.$APP.old" ] && [ ! -e "$NEW" ]; then
+            mv "$DIR/.$APP.old" "$NEW"
+        fi
         rm -rf "$DIR/.$APP.new" "$DIR/.$APP.old"
         ditto "$MNT/$APP" "$DIR/.$APP.new"
         codesign --verify --deep --strict "$DIR/.$APP.new"
         [ -e "$NEW" ] && mv "$NEW" "$DIR/.$APP.old"
-        mv "$DIR/.$APP.new" "$NEW"
+        if ! mv "$DIR/.$APP.new" "$NEW"; then
+            if [ -e "$DIR/.$APP.old" ]; then
+                mv "$DIR/.$APP.old" "$NEW" || { echo "Geri yükleme başarısız: $DIR/.$APP.old"; exit 5; }
+            fi
+            echo "Yeni sürüm yerleştirilemedi"
+            exit 4
+        fi
         rm -rf "$DIR/.$APP.old"
         [ "$TARGET" -ef "$NEW" ] || rm -rf "$TARGET"
         xattr -dr com.apple.quarantine "$NEW" 2>/dev/null || true

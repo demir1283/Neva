@@ -8,6 +8,7 @@ import Combine
 /// wrapper stores the value in a `StateObject` (used as a plain stored property, not as
 /// an attribute), which SwiftUI keeps alive for the lifetime of the view — the same
 /// lifetime `@State` has.
+@MainActor
 @propertyWrapper
 struct ViewState<Value>: DynamicProperty {
     final class Box: ObservableObject {
@@ -31,7 +32,6 @@ struct ViewState<Value>: DynamicProperty {
     }
 
     var projectedValue: Binding<Value> {
-        let box = storage.wrappedValue
-        return Binding(get: { box.value }, set: { box.value = $0 })
+        storage.projectedValue.value
     }
 }

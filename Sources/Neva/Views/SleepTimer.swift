@@ -59,20 +59,35 @@ struct SleepButton: View {
             ToolbarIconButton(system: on ? "moon.zzz.fill" : "moon.zzz", size: 14, active: on,
                               help: M.t("Uyku zamanlayıcı", "Sleep timer")) { open.toggle() }
             if on {
-                TimelineView(.periodic(from: .now, by: 15)) { context in
-                    Text(SleepChoices.remaining(e.sleepTimer, at: context.date))
-                        .font(.system(size: 11, weight: .semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(Color.brand)
-                }
-                .padding(.trailing, 4)
-                .contentShape(Rectangle())
-                .onTapGesture { open.toggle() }
-                .transition(.softReveal)
+                SleepRemainingLabel(timer: e.sleepTimer)
+                    .font(.system(size: 11, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.brand)
+                    .padding(.trailing, 4)
+                    .contentShape(Rectangle())
+                    .onTapGesture { open.toggle() }
+                    .accessibilityAddTraits(.isButton)
+                    .transition(.softReveal)
             }
         }
         .popover(isPresented: $open, arrowEdge: .top) { SleepPanel(engine: e) { open = false } }
         .animation(.soft, value: on)
+    }
+}
+
+/// Only ticks every 15 seconds for a countdown timer while the app is visible.
+private struct SleepRemainingLabel: View {
+    let timer: AudioSettings.SleepTimer
+    var formatter: ((Date) -> String)? = nil
+
+    var body: some View {
+        if case .at = timer, AppActivity.shared.isVisible {
+            TimelineView(.periodic(from: .now, by: 15)) { context in
+                Text(formatter?(context.date) ?? SleepChoices.remaining(timer, at: context.date))
+            }
+        } else {
+            Text(formatter?(Date()) ?? SleepChoices.remaining(timer, at: Date()))
+        }
     }
 }
 
@@ -93,12 +108,10 @@ private struct SleepPanel: View {
                     .font(.system(size: 13, weight: .semibold))
             }
             .padding(.horizontal, 8)
-            TimelineView(.periodic(from: .now, by: 15)) { context in
-                Text(status(timer, at: context.date))
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            SleepRemainingLabel(timer: timer) { now in status(timer, at: now) }
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 8)
             .padding(.bottom, 4)
             Divider().padding(.vertical, 4)

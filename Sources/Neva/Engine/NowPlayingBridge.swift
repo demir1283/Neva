@@ -33,6 +33,7 @@ final class NowPlayingBridge {
     private var artworkTask: Task<Void, Never>?
     private var confirmTask: Task<Void, Never>?
     private var placeholder: MPMediaItemArtwork?
+    private var iconTask: Task<Void, Never>?
 
     init() {}
 
@@ -163,10 +164,21 @@ final class NowPlayingBridge {
         }
     }
 
+    /// The app icon (nil until it is ready; published then). The system draws it in another
+    /// process and the caller waits for that, some 100 ms, so it isn't asked for here.
     private func appIcon() -> MPMediaItemArtwork? {
         if let placeholder { return placeholder }
-        let art = Self.makeArtwork(NSApplication.shared.applicationIconImage)
-        placeholder = art
-        return art
+        guard iconTask == nil else { return nil }
+        let app = Bundle.main.bundlePath
+        iconTask = Task { [weak self] in
+            let picture = await Task.detached(priority: .utility) { () -> CGImage? in
+                var area = NSRect(x: 0, y: 0, width: 512, height: 512)
+                return NSWorkspace.shared.icon(forFile: app).cgImage(forProposedRect: &area, context: nil, hints: nil)
+            }.value
+            guard let self, let picture else { return }
+            self.placeholder = Self.makeArtwork(NSImage(cgImage: picture, size: NSSize(width: 512, height: 512)))
+            if self.artwork == nil { self.refresh() }
+        }
+        return nil
     }
 }

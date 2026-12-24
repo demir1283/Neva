@@ -16,7 +16,7 @@ DISPLAY_NAME="Neva"              # name shown in Finder, Dock and the menu bar
 BUNDLE_ID="io.github.demir1283.ytmusic"
 APP="$DISPLAY_NAME.app"
 OLD_APP="YT Music.app"           # the app's former name
-VERSION="3.6.0"                  # shown in "About Neva"
+VERSION="4.0.0"                  # shown in "About Neva"
 BUILD_NUMBER="2"
 MODE="${1:-}"
 
@@ -25,8 +25,9 @@ if ! command -v swift >/dev/null 2>&1; then
   exit 1
 fi
 
-# Start clean if the toolchain changed since the last build.
+# Command Line Tools can replace the SDK without moving the Swift executable.
 TOOLCHAIN="$(xcrun --find swift 2>/dev/null || command -v swift)"
+SDK_VER="$(xcrun --sdk macosx --show-sdk-version 2>/dev/null || true)"
 if [ -d .build ] && [ "$(cat .build/.toolchain 2>/dev/null)" != "$TOOLCHAIN" ]; then
   echo "▸ Derleyici değişti, eski derleme önbelleği temizleniyor…"
   rm -rf .build
@@ -43,8 +44,10 @@ else
   ARCHS=()
   echo "▸ Derleniyor (release)…"
 fi
-swift build -c release ${ARCHS[@]+"${ARCHS[@]}"}
-BIN_DIR="$(swift build -c release ${ARCHS[@]+"${ARCHS[@]}"} --show-bin-path)"
+# Keep generated module paths scoped to the installed SDK.
+BUILD_DIR=".build/neva-sdk${SDK_VER:-default}"
+swift build -c release --scratch-path "$BUILD_DIR" ${ARCHS[@]+"${ARCHS[@]}"}
+BIN_DIR="$(swift build -c release --scratch-path "$BUILD_DIR" ${ARCHS[@]+"${ARCHS[@]}"} --show-bin-path)"
 echo "$TOOLCHAIN" > .build/.toolchain
 
 echo "▸ $APP paketleniyor…"
@@ -56,7 +59,6 @@ cp "$BIN_DIR/$APP_NAME" "$APP/Contents/MacOS/$APP_NAME"
 # version in the binary (e.g. "sdk 14.0"). macOS then runs the app in compatibility
 # mode — no Liquid Glass sidebar/toolbar. Stamp the real SDK version so the system
 # gives the app the current design.
-SDK_VER="$(xcrun --sdk macosx --show-sdk-version 2>/dev/null || true)"
 if [ -n "$SDK_VER" ] && xcrun --find vtool >/dev/null 2>&1; then
   echo "▸ SDK sürümü işleniyor (macOS $SDK_VER tasarımı)…"
   xcrun vtool -set-build-version macos 14.0 "$SDK_VER" -replace \
@@ -73,12 +75,16 @@ else
   echo "  (uyarı: Resources/ejs bulunamadı — Premium kalite için gerekli)"
 fi
 
+# The texts in the languages other than Turkish and English (AppLanguage).
+mkdir -p "$APP/Contents/Resources/lang"
+cp Resources/lang/*.json "$APP/Contents/Resources/lang/"
+
 # App icon
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
 # Localizations: with these, macOS shows its own menus (Edit, View, Window, Help, Hide,
 # Quit…) in the system language instead of English.
-for LANG_DIR in en tr; do
+for LANG_DIR in en tr de es fr it pt-BR ru ja ko; do
   mkdir -p "$APP/Contents/Resources/$LANG_DIR.lproj"
   printf '"CFBundleDisplayName" = "%s";\n"CFBundleName" = "%s";\n' "$DISPLAY_NAME" "$DISPLAY_NAME" \
     > "$APP/Contents/Resources/$LANG_DIR.lproj/InfoPlist.strings"
@@ -108,7 +114,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSHumanReadableCopyright</key><string>MIT License. Not affiliated with YouTube or Google.</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundleDevelopmentRegion</key><string>en</string>
-  <key>CFBundleLocalizations</key><array><string>en</string><string>tr</string></array>
+  <key>CFBundleLocalizations</key><array><string>en</string><string>tr</string><string>de</string><string>es</string><string>fr</string><string>it</string><string>pt-BR</string><string>ru</string><string>ja</string><string>ko</string></array>
   <key>CFBundleAllowMixedLocalizations</key><true/>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.music</string>

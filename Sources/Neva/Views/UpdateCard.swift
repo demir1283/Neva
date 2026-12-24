@@ -26,6 +26,7 @@ struct UpdateCard: View {
                         }
                         .buttonStyle(.plain)
                         .help(M.t("Sonra", "Later"))
+                        .accessibilityLabel(M.t("Sonra", "Later"))
                     }
                 }
                 UpdateAction(release: release)
@@ -74,6 +75,7 @@ struct UpdateAction: View {
                 }
                 .buttonStyle(.plain)
                 .help(M.t("Ayrıntılar", "Details"))
+                .accessibilityLabel(M.t("Ayrıntılar", "Details"))
                 .popover(isPresented: $showLog, arrowEdge: .trailing) { UpdateLog(log: log) }
                 pill(M.t("Yeniden Dene", "Try Again")) { updater.resetFailure(); updater.update() }
             }

@@ -1,12 +1,50 @@
 import SwiftUI
 import AppKit
+import Observation
+
+/// Keep high-frequency changes local to the line. The label only observes whole seconds.
+@MainActor
+@Observable
+final class PlayerScrub {
+    private(set) var seconds: Double?
+    private(set) var displayedSecond: Double?
+
+    @ObservationIgnored private var owner: Int?
+
+    func preview(_ value: Double, token: Int) {
+        owner = token
+        update(value)
+    }
+
+    func cancel(token: Int) {
+        guard owner == token else { return }
+        owner = nil
+        update(nil)
+    }
+
+    func finish(_ value: Double, token: Int, currentToken: Int) -> Double? {
+        guard owner == token else { return nil }
+        cancel(token: token)
+        return token == currentToken ? value : nil
+    }
+
+    static func position(x: CGFloat, width: CGFloat, duration: Double) -> Double {
+        min(max(x / max(1, width), 0), 1) * duration
+    }
+
+    func update(_ value: Double?) {
+        guard seconds != value else { return }
+        seconds = value
+        let second = value?.rounded(.down)
+        if displayedSecond != second { displayedSecond = second }
+    }
+}
 
 /// Floating glass player capsule at the bottom of the content area.
 struct PlayerBar: View {
     @Environment(AppModel.self) private var app
     @ViewState var hover = false
-    /// Where the edge line is being dragged to (seconds); the time readout follows it.
-    @ViewState var scrub: Double? = nil
+    @ViewState private var scrub = PlayerScrub()
     /// Width the right-hand controls actually take (measured): the side columns are at
     /// least this wide, so no button ever spills over the now-playing block.
     @ViewState var trailingWidth: CGFloat = 0
@@ -43,7 +81,9 @@ struct PlayerBar: View {
                     })
                     .frame(width: besideTransport ? nil : side, alignment: .trailing)
             }
-            .onPreferenceChange(TrailingWidthKey.self) { trailingWidth = $0 }
+            .onPreferenceChange(TrailingWidthKey.self) { width in
+                if trailingWidth != width { trailingWidth = width }
+            }
             .padding(.horizontal, 16)
             .frame(width: geo.size.width, height: d.playerBar)
             // A wash of the window's colour under the glass keeps the buttons and the title
@@ -53,13 +93,16 @@ struct PlayerBar: View {
             )
             .glassCapsule()
             .overlay(alignment: .bottom) {
-                EdgeProgress(scrub: $scrub)
+                EdgeProgress(scrub: scrub)
                     // On the flat part of the capsule's bottom edge, between its round ends.
                     .padding(.horizontal, d.playerBar / 2)
             }
             .scaleEffect(hover ? 1.012 : 1, anchor: .center)
             .shadow(color: .black.opacity(hover ? 0.22 : 0), radius: 16, y: 6)
-            .onHover { h in withAnimation(.spring(response: 0.32, dampingFraction: 0.8)) { hover = h } }
+            .onHover { h in
+                guard h != hover else { return }
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.8)) { hover = h }
+            }
         }
         .frame(height: d.playerBar)
     }
@@ -110,11 +153,12 @@ private struct TransportControls: View {
             }
             .buttonStyle(PressScaleStyle())
             .help(e.isPlaying ? M.t("Duraklat", "Pause") : M.t("Çal", "Play"))
+            .accessibilityLabel(e.isPlaying ? M.t("Duraklat", "Pause") : M.t("Çal", "Play"))
             ToolbarIconButton(system: "forward.fill", size: 16, bounce: true, help: M.t("Sonraki", "Next")) { e.next() }
             if !compact {
                 ToolbarIconButton(system: e.repeatMode == .one ? "repeat.1" : "repeat", size: 14,
                                   active: e.repeatMode != .off,
-                                  help: M.t("Tekrarlama: \(e.repeatMode == .off ? "Kapalı" : (e.repeatMode == .all ? "Tümü" : "Tek şarkı"))", "Repeat: \(e.repeatMode == .off ? "Off" : (e.repeatMode == .all ? "All" : "One song"))")) {
+                                  help: M.t("Tekrarlama: \(e.repeatMode == .off ? "Kapalı" : (e.repeatMode == .all ? "Tümü" : "Tek şarkı"))", "Repeat: \(e.repeatMode == .off ? M.t("Kapalı", "Off") : (e.repeatMode == .all ? M.t("Tümü", "All") : M.t("Tek şarkı", "One song")))")) {
                     e.cycleRepeat()
                 }
             }
@@ -126,8 +170,8 @@ private struct TransportControls: View {
 private struct NowPlayingCenter: View {
     /// Height of the cover (and of the text column beside it).
     let artSide: CGFloat
-    /// Seconds the edge line is being dragged to, while it is.
-    let scrub: Double?
+    // Pass the reference through without observing positions in the artwork and metadata.
+    let scrub: PlayerScrub
     @Environment(AppModel.self) private var app
 
     var body: some View {
@@ -178,16 +222,19 @@ private struct NowPlayingCenter: View {
 /// "1:23 / 3:45" at the right end of the now-playing block. While the edge line is
 /// dragged it shows the time the song would jump to.
 private struct TimeReadout: View {
-    let scrub: Double?
+    let scrub: PlayerScrub
     @Environment(AppModel.self) private var app
 
     var body: some View {
         let e = app.engine
         let duration = e.track?.duration ?? 0
         // Wakes once per second of the song, only while it plays and a window is on screen.
-        let ticking = e.isPlaying && !e.isLoading && AppActivity.shared.isVisible && scrub == nil
-        TimelineView(PlaybackSchedule(position: e.position, date: e.positionDate, running: ticking, step: 1)) { ctx in
-            let pos = min(max(scrub ?? e.position(at: ctx.date), 0), duration)
+        let preview = scrub.displayedSecond
+        let ticking = preview == nil && e.isPlaying && !e.isLoading && AppActivity.shared.isVisible
+        TimelineView(PlaybackSchedule(position: preview ?? e.position,
+                                      date: preview == nil ? e.positionDate : .distantPast,
+                                      running: ticking, step: 1)) { ctx in
+            let pos = min(max(preview ?? e.position(at: ctx.date), 0), duration)
             Text(formatTime(pos) + " / " + formatTime(duration))
         }
         .font(.system(size: 10.5).monospacedDigit())
@@ -201,41 +248,88 @@ private struct TimeReadout: View {
 /// The song's progress as a line along the bottom edge of the capsule. Thin while
 /// listening; under the pointer (and while dragged) it thickens so it is easy to grab.
 private struct EdgeProgress: View {
-    @Binding var scrub: Double?
+    let scrub: PlayerScrub
     @Environment(AppModel.self) private var app
     @ViewState var hover = false
 
     var body: some View {
         let e = app.engine
         let duration = e.track?.duration ?? 0
-        let thick = hover || scrub != nil
+        let preview = scrub.seconds
+        let thick = hover || preview != nil
         // It flows while the song plays, moved by the system's compositor (FlowLine): set
         // up again only on a seek, a pause or a new song, never per frame.
-        let running = e.isPlaying && !e.isLoading && scrub == nil && duration > 0
+        let running = preview == nil && duration > 0 && e.isPlaying && !e.isLoading && AppActivity.shared.isVisible
         GeometryReader { g in
-            let w = max(1, g.size.width)
-            FlowLine(fraction: duration > 0 ? (scrub ?? e.position) / duration : 0,
-                     at: scrub == nil ? e.positionDate : .distantPast,
+            let w = g.size.width
+            FlowLine(fraction: duration > 0 ? (preview ?? e.position) / duration : 0,
+                     at: preview == nil ? e.positionDate : .distantPast,
                      rate: running ? 1 / duration : 0,
                      track: NSColor.labelColor.withAlphaComponent(0.1),
                      fill: NSColor.labelColor.withAlphaComponent(thick ? 0.8 : 0.55))
                 .frame(height: thick ? 5 : 2.5)
                 .frame(maxHeight: .infinity, alignment: .bottom)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { drag in scrub = min(max(drag.location.x / w, 0), 1) * duration }
-                    .onEnded { drag in
-                        e.seek(to: min(max(drag.location.x / w, 0), 1) * duration)
-                        scrub = nil
-                    }
-            )
+                .overlay {
+                    // Replacing just the hit area cancels the old gesture without
+                    // restarting the compositor animation on the progress line.
+                    ProgressDrag(scrub: scrub, token: e.playback.playToken, width: w, duration: duration)
+                        .id(e.playback.playToken)
+                }
         }
         // A strip just tall enough to grab, kept clear of the buttons above it.
         .frame(height: 8)
         .disabled(e.track == nil || duration <= 0)
-        .onHover { h in withAnimation(.easeOut(duration: 0.12)) { hover = h } }
+        .onHover { h in
+            guard h != hover else { return }
+            withAnimation(.easeOut(duration: 0.12)) { hover = h }
+        }
         .animation(.easeOut(duration: 0.12), value: thick)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(M.t("Çalma konumu", "Playback position"))
+        .accessibilityValue(duration > 0 ? "\(formatTime(min(max(preview ?? e.position(at: Date()), 0), duration))) / \(formatTime(duration))" : "")
+        .accessibilityAdjustableAction { direction in
+            guard e.track != nil, duration > 0 else { return }
+            let current = min(max(e.position(at: Date()), 0), duration)
+            switch direction {
+            case .increment: e.seek(to: min(duration, current + 10))
+            case .decrement: e.seek(to: max(0, current - 10))
+            @unknown default: break
+            }
+        }
+    }
+}
+
+private struct ProgressDrag: View {
+    let scrub: PlayerScrub
+    let token: Int
+    let width: CGFloat
+    let duration: Double
+    @Environment(AppModel.self) private var app
+    @GestureState private var dragging = false
+
+    var body: some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .updating($dragging) { _, active, _ in active = true }
+                    .onChanged { drag in
+                        guard token == app.engine.playback.playToken else { return }
+                        let value = PlayerScrub.position(x: drag.location.x, width: width, duration: duration)
+                        scrub.preview(value, token: token)
+                    }
+                    .onEnded { drag in
+                        let engine = app.engine
+                        let value = PlayerScrub.position(x: drag.location.x, width: width, duration: duration)
+                        if let target = scrub.finish(value, token: token, currentToken: engine.playback.playToken) {
+                            engine.seek(to: target)
+                        }
+                    }
+            )
+            .onChange(of: dragging) { _, active in
+                if !active { scrub.cancel(token: token) }
+            }
+            .onDisappear { scrub.cancel(token: token) }
     }
 }
 
@@ -262,17 +356,20 @@ struct ThinSlider: View {
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { d in
-                        dragging = true
+                        if !dragging { dragging = true }
                         onChanged(min(max(d.location.x / w, 0), 1))
                     }
                     .onEnded { d in
-                        dragging = false
+                        if dragging { dragging = false }
                         onEnded(min(max(d.location.x / w, 0), 1))
                     }
             )
         }
         .frame(height: 10)
-        .onHover { h in withAnimation(.easeOut(duration: 0.12)) { hover = h } }
+        .onHover { h in
+            guard h != hover else { return }
+            withAnimation(.easeOut(duration: 0.12)) { hover = h }
+        }
     }
 }
 
@@ -284,50 +381,104 @@ private struct TrailingControls: View {
     @AppStorage(AudioSettings.crossfadeKey) private var crossfade = 0
 
     var body: some View {
-        let e = app.engine
         HStack(spacing: 4) {
+            RatingControls(compact: compact)
             if !compact {
-                ToolbarIconButton(system: e.likeStatus == .dislike ? "hand.thumbsdown.fill" : "hand.thumbsdown",
-                                  size: 14, help: M.t("Beğenmedim", "Dislike")) { e.dislike() }
-                    .disabled(e.track == nil)
+                ShareButton()
+                PlaylistMembershipButton()
             }
-            ToolbarIconButton(system: e.likeStatus == .like ? "hand.thumbsup.fill" : "hand.thumbsup",
-                              size: 14, active: e.likeStatus == .like, help: M.t("Beğen", "Like")) { e.like() }
-                .disabled(e.track == nil)
-            if !compact { ShareButton() }
-            if !compact && e.loggedIn {
-                let saved = !e.savedIn.isEmpty
-                ToolbarIconButton(system: saved ? "text.badge.checkmark" : "text.badge.plus", size: 14, active: saved,
-                                  help: saved ? M.t("Şu listelerde: \(e.savedIn.joined(separator: ", ")) — başka bir listeye ekle", "In \(e.savedIn.joined(separator: ", ")) — add to another playlist")
-                                              : M.t("Çalma listesine ekle", "Add to playlist")) {
-                    app.addCurrentToPlaylist()
-                }
-                .disabled(e.track == nil)
-            }
-            ToolbarIconButton(system: volumeIcon(e), size: 14, help: e.muted ? M.t("Sesi aç", "Unmute") : M.t("Sessiz", "Mute")) { e.toggleMute() }
-            if !compact {
-                ThinSlider(value: e.muted ? 0 : e.volume / 100,
-                           onChanged: { e.setVolume(($0 * 100).rounded()) },
-                           onEnded: { e.setVolume(($0 * 100).rounded()) })
-                    .frame(width: slider)
-            }
-            // Always there on a roomy bar; on a narrow one only while on.
+            VolumeControls(compact: compact, slider: slider)
             if !compact || crossfade > 0 { CrossfadeButton() }
-            if !compact || e.sleepTimer != .off { SleepButton() }
+            if !compact || app.engine.sleepTimer != .off { SleepButton() }
             OutputButton()
-            let hasLyrics = LyricsCenter.shared.available(for: e.track?.videoId)
-            let isSet = hasLyrics && LyricsCenter.shared.hasSetlist
-            let open = app.isPanelVisible && app.showLyrics
-            ToolbarIconButton(system: isSet ? "list.bullet.rectangle" : "quote.bubble", size: 14, active: hasLyrics && open,
-                              help: !hasLyrics ? M.t("Bu şarkının sözleri yok", "This song has no lyrics")
-                                  : isSet ? (open ? M.t("Set listesini gizle", "Hide the set list") : M.t("Set listesini göster", "Show the set list"))
-                                  : (open ? M.t("Şarkı sözlerini gizle", "Hide lyrics") : M.t("Şarkı sözlerini göster", "Show lyrics"))) {
-                app.toggleLyrics()
-            }
-            .disabled(!hasLyrics)
-            .opacity(hasLyrics ? 1 : 0.35)
+            LyricsButton()
         }
         .animation(.soft, value: app.engine.sleepTimer)
+    }
+}
+
+private struct RatingControls: View {
+    let compact: Bool
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        let e = app.engine
+        if !compact {
+            ToolbarIconButton(system: e.likeStatus == .dislike ? "hand.thumbsdown.fill" : "hand.thumbsdown",
+                              size: 14, active: e.likeStatus == .dislike,
+                              help: e.likeStatus == .dislike ? M.t("Beğenmemeyi Geri Al", "Undo Dislike")
+                                  : M.t("Beğenmedim", "Dislike")) { e.dislike() }
+                .disabled(e.track == nil)
+        }
+        ToolbarIconButton(system: e.likeStatus == .like ? "hand.thumbsup.fill" : "hand.thumbsup",
+                          size: 14, active: e.likeStatus == .like, help: M.t("Beğen", "Like")) { e.like() }
+            .disabled(e.track == nil)
+    }
+}
+
+private struct PlaylistMembershipButton: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        let e = app.engine
+        if e.loggedIn {
+            let lists = e.savedIn
+            let saved = !lists.isEmpty
+            let titles = lists.joined(separator: ", ")
+            ToolbarIconButton(system: saved ? "text.badge.checkmark" : "text.badge.plus", size: 14, active: saved,
+                              help: saved ? M.t("Şu listelerde: \(titles) — başka bir listeye ekle", "In \(titles) — add to another playlist")
+                                          : M.t("Çalma listesine ekle", "Add to playlist")) {
+                app.addCurrentToPlaylist()
+            }
+            .disabled(e.track == nil)
+        }
+    }
+}
+
+private struct LyricsButton: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        let e = app.engine
+        let hasLyrics = LyricsCenter.shared.available(for: e.track?.videoId)
+        let isSet = hasLyrics && LyricsCenter.shared.hasSetlist
+        let open = app.isPanelVisible && app.showLyrics
+        ToolbarIconButton(system: isSet ? "list.bullet.rectangle" : "quote.bubble", size: 14, active: hasLyrics && open,
+                          help: !hasLyrics ? M.t("Bu şarkının sözleri yok", "This song has no lyrics")
+                              : isSet ? (open ? M.t("Set listesini gizle", "Hide the set list") : M.t("Set listesini göster", "Show the set list"))
+                              : (open ? M.t("Şarkı sözlerini gizle", "Hide lyrics") : M.t("Şarkı sözlerini göster", "Show lyrics"))) {
+            app.toggleLyrics()
+        }
+        .disabled(!hasLyrics)
+        .opacity(hasLyrics ? 1 : 0.35)
+    }
+}
+
+private struct VolumeControls: View {
+    let compact: Bool
+    let slider: CGFloat
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        let e = app.engine
+        ToolbarIconButton(system: volumeIcon(e), size: 14, help: e.muted ? M.t("Sesi aç", "Unmute") : M.t("Sessiz", "Mute")) { e.toggleMute() }
+        if !compact {
+            ThinSlider(value: e.muted ? 0 : e.volume / 100,
+                       onChanged: { e.setVolume(($0 * 100).rounded()) },
+                       onEnded: { e.setVolume(($0 * 100).rounded()) })
+                .frame(width: slider)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(M.t("Ses düzeyi", "Volume"))
+                .accessibilityValue("\(Int(e.muted ? 0 : e.volume))%")
+                .accessibilityAdjustableAction { direction in
+                    let current = e.muted ? 0 : e.volume
+                    switch direction {
+                    case .increment: e.setVolume(min(100, current + 5))
+                    case .decrement: e.setVolume(max(0, current - 5))
+                    @unknown default: break
+                    }
+                }
+        }
     }
 
     private func volumeIcon(_ e: YTMusic) -> String {

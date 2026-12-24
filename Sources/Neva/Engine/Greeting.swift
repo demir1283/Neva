@@ -52,7 +52,7 @@ final class Greeting {
 
         enum Part { case any, morning, day, night }
 
-        var text: String { "\(M.t(tr, en)) \(emoji)" }
+        var text: String { "\(M.line(tr, en)) \(emoji)" }
 
         func fits(_ hour: Int) -> Bool {
             switch when {

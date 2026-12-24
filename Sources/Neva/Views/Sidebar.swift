@@ -25,36 +25,9 @@ struct Sidebar: View {
                     row(.library)
                     row(.liked)
                     row(.history)
-                    row(.summary)
                 }
 
-                Section {
-                    ForEach(engine.library.playlists.filter { $0.browseId != "VLLM" && $0.browseId != "VLSE" }) { item in
-                        let target = BrowseTarget(browseId: item.browseId ?? "", params: item.params,
-                                                  kind: .playlist, title: item.title)
-                        SidebarRow(title: item.title, systemImage: "music.note.list", artwork: item.thumbnail,
-                                   isSelected: app.section == .playlist(target)) {
-                            app.select(.playlist(target))
-                        }
-                        .contextMenu { ItemMenu(item: item) }
-                    }
-                    if engine.libraryLoading && engine.library.playlists.isEmpty {
-                        ProgressView().controlSize(.small)
-                    }
-                } header: {
-                    HStack {
-                        Text(M.t("Çalma Listeleri", "Playlists"))
-                        Spacer()
-                        Button { app.playlistEditor = .create(firstVideoId: nil) } label: {
-                            Image(systemName: "plus")
-                                .font(.system(size: 11, weight: .semibold))
-                                .frame(width: 18, height: 18)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .help(M.t("Yeni çalma listesi", "New playlist"))
-                    }
-                }
+                SidebarPlaylists()
             }
         }
         .listStyle(.sidebar)
@@ -66,6 +39,43 @@ struct Sidebar: View {
         SidebarRow(title: item.title, systemImage: item.icon, isSelected: app.section == item) {
             app.select(item)
             if item == .search { app.searchFocusToken += 1 }
+        }
+    }
+}
+
+private struct SidebarPlaylists: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        let engine = app.engine
+        let playlists = engine.libraryItems(.playlists)
+        Section {
+            ForEach(playlists.filter { $0.browseId != "VLLM" && $0.browseId != "VLSE" }) { item in
+                let target = BrowseTarget(browseId: item.browseId ?? "", params: item.params,
+                                          kind: .playlist, title: item.title)
+                SidebarRow(title: item.title, systemImage: "music.note.list", artwork: item.thumbnail,
+                           isSelected: app.section == .playlist(target)) {
+                    app.select(.playlist(target))
+                }
+                .contextMenu { ItemMenu(item: item) }
+            }
+            if playlists.isEmpty && engine.libraryLoading {
+                ProgressView().controlSize(.small)
+            }
+        } header: {
+            HStack {
+                Text(M.t("Çalma Listeleri", "Playlists"))
+                Spacer()
+                Button { app.playlistEditor = .create(firstVideoId: nil) } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 18, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(M.t("Yeni çalma listesi", "New playlist"))
+                .accessibilityLabel(M.t("Yeni çalma listesi", "New playlist"))
+            }
         }
     }
 }
@@ -98,6 +108,7 @@ struct SidebarRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .listRowInsets(EdgeInsets(top: 1, leading: 10, bottom: 1, trailing: 10))
         .listRowBackground(
             Group {
@@ -164,7 +175,9 @@ struct AccountFooter: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .onHover { hover = $0 }
+            .accessibilityLabel(engine.account?.name ?? M.t("Hesabım", "My Account"))
+            .accessibilityHint(M.t("Hesap menüsünü aç", "Open account menu"))
+            .onHover { if hover != $0 { hover = $0 } }
             .popover(isPresented: $showMenu, arrowEdge: .top) {
                 VStack(alignment: .leading, spacing: 2) {
                     menuButton(M.t("Kitaplığı Yenile", "Refresh Library"), "arrow.clockwise") { Task { await engine.loadLibrary() } }
@@ -228,7 +241,7 @@ private struct MenuRowButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hover = $0 }
+        .onHover { if hover != $0 { hover = $0 } }
     }
 }
 

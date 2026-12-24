@@ -11,10 +11,7 @@ struct SettingsView: View {
     @AppStorage("curateRadio") private var curateRadio = true
     @AppStorage("normalizeVolume") private var leveling = true
     @AppStorage(AppDelegate.confirmQuitKey) private var confirmQuit = true
-    @AppStorage(ListeningLog.enabledKey) private var keepHistory = true
-    @ViewState var historyBytes = ListeningLog.shared.byteCount
     @ViewState var language = M.chosen ?? "system"
-    @ViewState var confirmErase = false
     @ViewState var showDisliked = false
     /// The groups' own height, measured; the sheet is never taller than the window.
     @ViewState var contentHeight: CGFloat = 10_000
@@ -30,7 +27,7 @@ struct SettingsView: View {
         @Bindable var theme = theme
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .firstTextBaseline) {
-                Text(M.t("Ayarlar", "Settings")).font(.system(size: 17, weight: .bold))
+                Text(M.t("Ayarlar", "Settings")).font(.system(size: 17, weight: .bold)).accessibilityAddTraits(.isHeader)
                 Spacer()
                 Button(M.t("Bitti", "Done")) { dismiss() }
                     .keyboardShortcut(.defaultAction)
@@ -48,6 +45,7 @@ struct SettingsView: View {
                                 ForEach(AppearanceMode.allCases) { Text($0.title).tag($0) }
                             }
                             .segmented()
+                            .accessibilityLabel(M.t("Tema", "Theme"))
                         }
                         RowDivider()
                         SettingsRow(M.t("Vurgu rengi", "Accent colour"), detail: theme.accent.name) {
@@ -65,6 +63,7 @@ struct SettingsView: View {
                                 ForEach(BackgroundStyle.allCases) { Text($0.title).tag($0) }
                             }
                             .segmented()
+                            .accessibilityLabel(M.t("Arka plan", "Background"))
                         }
                         if theme.background.isAnimated {
                             RowDivider().transition(.softReveal)
@@ -74,6 +73,7 @@ struct SettingsView: View {
                                     Slider(value: $theme.ambientIntensity, in: 0.2...1)
                                         .controlSize(.small)
                                         .frame(width: 170)
+                                        .accessibilityLabel(M.t("Desen yoğunluğu", "Pattern intensity"))
                                     Image(systemName: "sun.max.fill").foregroundStyle(.secondary)
                                 }
                             }
@@ -86,6 +86,7 @@ struct SettingsView: View {
                                     detail: M.t("Şarkılar aynı seviyeye getirilir; aralarında ses sıçramaz. Uygulamanın genel sesi biraz kısılır.",
                                                 "Songs are brought to the same level, so the volume doesn't jump between them. The app as a whole gets a little quieter.")) {
                             Toggle("", isOn: $leveling).switchStyle()
+                                .accessibilityLabel(M.t("Ses seviyesini eşitle", "Level the volume"))
                                 .onChange(of: leveling) { _, _ in app.engine.levelingChanged() }
                         }
                         RowDivider()
@@ -93,6 +94,8 @@ struct SettingsView: View {
                                     detail: M.t("Resmî sürümler önce, her şarkı bir kez. Uzun setler ve seçtiğin listeler olduğu gibi kalır.",
                                                 "Official versions first, each song once. Long sets and the lists you pick stay as they are.")) {
                             Toggle("", isOn: $curateRadio).switchStyle()
+                                .accessibilityLabel(M.t("Radyoları düzenle", "Tidy up radios"))
+                                .onChange(of: curateRadio) { _, _ in app.engine.radioCurationChanged() }
                         }
                         RowDivider()
                         SettingsRow(M.t("Ses kalitesi", "Audio quality")) {
@@ -104,12 +107,6 @@ struct SettingsView: View {
                     }
 
                     SettingsGroup(M.t("Gizlilik", "Privacy")) {
-                        SettingsRow(M.t("Dinleme geçmişi", "Listening history"),
-                                    detail: M.t("Öneriler bundan öğrenir; Mac'ten çıkmaz.", "Recommendations learn from it; it never leaves your Mac.")
-                                        + " " + historySize) {
-                            Toggle("", isOn: $keepHistory).switchStyle()
-                        }
-                        RowDivider()
                         SettingsRow(M.t("Beğenilmeyen içerik", "Disliked content"),
                                     detail: app.hiddenKeys.isEmpty
                                         ? M.t("Beğenmediğin ya da önerilmesini istemediğin bir şey yok.", "Nothing disliked or marked “Don't recommend”.")
@@ -119,23 +116,6 @@ struct SettingsView: View {
                                 .controlSize(.small)
                                 .disabled(app.hiddenKeys.isEmpty)
                         }
-                        RowDivider()
-                        SettingsRow(M.t("Geçmişi sil", "Erase history")) {
-                            Button(M.t("Sil…", "Erase…")) { confirmErase = true }
-                                .controlSize(.small)
-                                .disabled(historyBytes == 0)
-                                .confirmationDialog(M.t("Dinleme geçmişi silinsin mi?", "Erase your listening history?"),
-                                                    isPresented: $confirmErase) {
-                                    Button(M.t("Sil", "Erase"), role: .destructive) {
-                                        ListeningLog.shared.erase()
-                                        historyBytes = 0
-                                    }
-                                    Button(M.t("Vazgeç", "Cancel"), role: .cancel) {}
-                                } message: {
-                                    Text(M.t("Öneriler sıfırdan öğrenmeye başlar. YouTube hesabındaki geçmişe dokunulmaz.",
-                                             "Recommendations start learning from scratch. The history in your YouTube account is left untouched."))
-                                }
-                        }
                     }
 
                     SettingsGroup(M.t("Genel", "General")) {
@@ -144,10 +124,12 @@ struct SettingsView: View {
                                         ? M.t("Uygulama yeniden başlayınca geçerli olur.", "Applies when the app restarts.") : nil) {
                             Picker("", selection: $language) {
                                 Text(M.t("Sistem", "System")).tag("system")
-                                Text("Türkçe").tag("tr")
-                                Text("English").tag("en")
+                                ForEach(AppLanguage.allCases, id: \.self) { Text($0.name).tag($0.tag) }
                             }
-                            .segmented()
+                            .pickerStyle(.menu)
+                            .labelsHidden()
+                            .fixedSize()
+                            .accessibilityLabel(M.t("Dil", "Language"))
                             .onChange(of: language) { _, value in M.chosen = value == "system" ? nil : value }
                         }
                         if language != (M.launchedChoice ?? "system") {
@@ -163,6 +145,7 @@ struct SettingsView: View {
                                     detail: M.t("Müzik çalarken ⌘Q'ya basınca onay ister; böylece müzik yanlışlıkla kesilmez.",
                                                 "Asks first when you press ⌘Q with music playing, so it doesn't stop by accident.")) {
                             Toggle("", isOn: $confirmQuit).switchStyle()
+                                .accessibilityLabel(M.t("Çalarken çıkmadan önce sor", "Ask before quitting while playing"))
                         }
                         RowDivider()
                         UpdateRows()
@@ -174,7 +157,7 @@ struct SettingsView: View {
             }
             .scrollIndicators(.automatic)
             .frame(height: min(contentHeight, maxGroupsHeight))
-            .onPreferenceChange(SettingsContentHeight.self) { contentHeight = $0 }
+            .onPreferenceChange(SettingsContentHeight.self) { if contentHeight != $0 { contentHeight = $0 } }
         }
         .animation(.soft, value: theme.background)
         .animation(.soft, value: language)
@@ -185,11 +168,6 @@ struct SettingsView: View {
             DislikedContentSheet()
                 .environment(app)
         }
-    }
-
-    private var historySize: String {
-        historyBytes == 0 ? M.t("Şu an boş.", "Empty now.")
-            : M.t("Şu an ", "Now ") + ByteCountFormatter.string(fromByteCount: Int64(historyBytes), countStyle: .file) + "."
     }
 }
 
@@ -209,6 +187,7 @@ private struct SettingsGroup<Content: View>: View {
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.secondary)
                 .padding(.leading, 4)
+                .accessibilityAddTraits(.isHeader)
             VStack(spacing: 0) { content }
                 .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.045)))
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
@@ -292,8 +271,10 @@ private struct AccentDot: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .onHover { hover = $0 }
+        .onHover { if hover != $0 { hover = $0 } }
         .help(choice.name)
+        .accessibilityLabel(choice.name)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -311,6 +292,7 @@ private struct UpdateRows: View {
             SettingsRow(M.t("Yeni sürümleri otomatik denetle", "Check for new versions automatically")) {
                 Toggle("", isOn: Binding(get: { Updater.shared.enabled }, set: { Updater.shared.enabled = $0 }))
                     .switchStyle()
+                    .accessibilityLabel(M.t("Yeni sürümleri otomatik denetle", "Check for new versions automatically"))
             }
             RowDivider()
             SettingsRow(M.t("Sürüm \(Updater.current)", "Version \(Updater.current)"),

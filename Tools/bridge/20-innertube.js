@@ -5,7 +5,7 @@
   async function editPlaylist(playlistId, actions) {
     const r = await api('browse/edit_playlist', { playlistId: plId(playlistId), actions });
     const status = r.status || '';
-    if (status && status !== 'STATUS_SUCCEEDED') throw new Error((uiTurkish ? 'YouTube Music değişikliği kabul etmedi (' : 'YouTube Music did not accept the change (') + status + ')');
+    if (status && status !== 'STATUS_SUCCEEDED') throw new Error(say('YouTube Music değişikliği kabul etmedi ({0})', 'YouTube Music did not accept the change ({0})', status));
     return r;
   }
 
@@ -32,7 +32,7 @@
       JSON.stringify(Object.assign({ context: cfg.get('INNERTUBE_CONTEXT') }, body || {})),
       cfg.get('LOGGED_IN') ? location.origin : '');
     if (out.status < 200 || out.status >= 300) {
-      throw new Error(uiTurkish ? `YouTube Music ${out.status} hatası (${endpoint})` : `YouTube Music error ${out.status} (${endpoint})`);
+      throw new Error(say('YouTube Music {0} hatası ({1})', 'YouTube Music error {0} ({1})', out.status, endpoint));
     }
     return JSON.parse(out.body);
   }
@@ -76,6 +76,24 @@
   }
 
   const rowsToEntries = (rows) => rows.map((x, i) => queueEntry(x.p, i, x.alt));
+
+  const rowMatchesId = (x, vid) => !!vid && (x.p.videoId === vid || x.alt?.videoId === vid);
+  const rowMatchesSetId = (x, setId) => !!setId && (x.p.playlistSetVideoId === setId || x.alt?.playlistSetVideoId === setId);
+
+  function pickQueueCurrent(rows, w) {
+    if (!rows.length) return -1;
+    if (w.playlistSetVideoId) {
+      const bySet = rows.findIndex((x) => rowMatchesSetId(x, w.playlistSetVideoId));
+      if (bySet >= 0) return bySet;
+    }
+    if (w.videoId) {
+      const selMatch = rows.findIndex((x) => (x.p.selected || x.alt?.selected) && rowMatchesId(x, w.videoId));
+      if (selMatch >= 0) return selMatch;
+      return rows.findIndex((x) => rowMatchesId(x, w.videoId));
+    }
+    const sel = rows.findIndex((x) => x.p.selected || x.alt?.selected);
+    return sel >= 0 ? sel : 0;
+  }
 
   // Radios and mixes YouTube Music builds on its own (not its editorial "RDCLAK" lists).
   const isRadio = (id) => /^RD/.test(id || '') && !/^RDCLAK/.test(id || '');

@@ -51,12 +51,15 @@ struct NowPlayingHeader: View {
                     .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
                 .shadow(color: .black.opacity(0.35), radius: 16, y: 8)
                 .frame(maxWidth: .infinity)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(isVideo ? M.t("Video kapağı", "Video thumbnail") : M.t("Albüm kapağı", "Album artwork"))
 
             VStack(alignment: .leading, spacing: 4) {
                 Marquee(id: track.videoId) {
                     HoverLink(track.title, font: .system(size: 19, weight: .bold), color: .primary,
                               action: albumId.map { id in { app.openAlbum(id) } })
                         .help(albumId == nil ? "" : M.t("Albüme git", "Go to album"))
+                        .accessibilityHint(albumId == nil ? "" : M.t("Albüme git", "Go to album"))
                 }
                 Marquee(id: track.videoId + "a") {
                     ArtistByline(artists: e.currentArtists, fallback: track.artist,

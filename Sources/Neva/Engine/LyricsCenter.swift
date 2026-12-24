@@ -1,6 +1,32 @@
 import Foundation
 import Observation
 
+/// Build schedule marks once per payload. Seeking still uses the original timestamps.
+struct LyricsTiming {
+    private static let lead = 0.25
+    let marks: [Double]
+
+    init(lines: [LyricLine] = []) {
+        marks = lines.map { $0.time - Self.lead }
+    }
+
+    init(entries: [SetlistEntry]) {
+        marks = entries.compactMap { $0.t >= 0 ? $0.t - Self.lead : nil }
+    }
+
+    static func current(in lines: [LyricLine], at position: Double) -> Int {
+        let cutoff = position + lead
+        return lines.lastIndex { $0.time <= cutoff } ?? -1
+    }
+
+    static func current(in entries: [SetlistEntry], at position: Double) -> Int {
+        let cutoff = position + lead
+        return entries.lastIndex { $0.t >= 0 && $0.t <= cutoff } ?? -1
+    }
+
+    static func scrollTarget(_ current: Int) -> Int { max(current, 0) }
+}
+
 /// Lyrics of the current track, loaded once per track as soon as it starts (whether or
 /// not the panel is open), so the player bar knows if there are any before you click.
 @MainActor
@@ -12,6 +38,7 @@ final class LyricsCenter {
 
     private(set) var videoId: String?
     private(set) var state: State = .idle
+    private(set) var timing = LyricsTiming()
     private(set) var synced: [LyricLine] = []
     private(set) var plain: [String] = []
     /// A long set's songs (from its chapters, description or comments), shown like lyrics.
@@ -26,18 +53,15 @@ final class LyricsCenter {
     }
 
     func load(_ track: TrackInfo?) async {
-        guard let t = track else {
-            videoId = nil
-            state = .idle
-            return
-        }
-        if videoId == t.videoId, state == .available || state == .none { return }
-        videoId = t.videoId
+        if let track, videoId == track.videoId, state == .available || state == .none { return }
+        videoId = track?.videoId
+        timing = LyricsTiming()
         synced = []
         plain = []
         setlist = []
         setlistSource = nil
         setlistLink = nil
+        guard let t = track else { state = .idle; return }
         state = .loading
         let e = YTMusic.shared
         // Wait for the real duration (it can be 0 for a moment after a track starts).
@@ -54,6 +78,7 @@ final class LyricsCenter {
             guard !Task.isCancelled, e.track?.videoId == t.videoId else { return }
             if let list = await e.tracklist(videoId: t.videoId, duration: cur.duration), list.entries.count >= 3 {
                 guard !Task.isCancelled, videoId == t.videoId else { return }
+                timing = LyricsTiming(entries: list.entries)
                 setlist = list.entries
                 setlistLink = list.link.flatMap(URL.init(string:)).flatMap { Self.isSetlistLink($0) ? $0 : nil }
                 setlistSource = list.sourceLabel
@@ -76,6 +101,7 @@ final class LyricsCenter {
     }
 
     private func apply(_ s: [LyricLine], _ p: [String]) {
+        timing = LyricsTiming(lines: s)
         synced = s
         plain = p
         state = s.isEmpty && p.isEmpty ? .none : .available

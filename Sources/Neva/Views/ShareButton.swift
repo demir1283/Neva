@@ -81,6 +81,7 @@ private struct SharePanel: View {
                     .font(.system(size: 14))
                 Text(M.t("Paylaş", "Share"))
                     .font(.system(size: 13, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
             }
             .padding(.horizontal, 8)
             Text(text)

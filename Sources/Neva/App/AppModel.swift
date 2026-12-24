@@ -13,7 +13,6 @@ enum SidebarItem: Hashable {
     case library
     case liked
     case history
-    case summary
     case playlist(BrowseTarget)
 
     var title: String {
@@ -28,7 +27,6 @@ enum SidebarItem: Hashable {
         case .library: return M.t("Kitaplık", "Library")
         case .liked: return M.t("Beğenilen Müzikler", "Liked Music")
         case .history: return M.t("Geçmiş", "History")
-        case .summary: return M.t("Dinleme Özetin", "Your Listening")
         case .playlist(let t): return t.title ?? M.t("Çalma Listesi", "Playlist")
         }
     }
@@ -45,7 +43,6 @@ enum SidebarItem: Hashable {
         case .library: return "square.stack"
         case .liked: return "heart.fill"
         case .history: return "clock.arrow.circlepath"
-        case .summary: return "chart.bar.xaxis"
         case .playlist: return "music.note.list"
         }
     }
@@ -121,15 +118,6 @@ enum LibrarySort: String, CaseIterable, Identifiable {
         }
     }
 
-    /// `items` in this order. "Son eklenen" keeps YouTube's order.
-    func apply(_ items: [MediaItem]) -> [MediaItem] {
-        switch self {
-        case .recent: return items
-        case .az: return items.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-        case .za: return items.sorted { $0.title.localizedStandardCompare($1.title) == .orderedDescending }
-        }
-    }
-
     static func saved(_ list: LibraryFilter) -> LibrarySort {
         UserDefaults.standard.string(forKey: "librarySort.\(list.rawValue)").flatMap(LibrarySort.init) ?? .recent
     }
@@ -183,7 +171,7 @@ final class AppModel {
     var searchFocusToken = 0
     /// Recommendations the user asked not to see ("Beğenmedim", "Bana önerme"): they leave
     /// every page at once and stay out of the home page.
-    private(set) var hiddenKeys: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "hiddenRecommendations") ?? [])
+    var hiddenKeys: Set<String> { engine.hiddenContent.hiddenKeys }
 
     /// A page row still has something to show: not every item in it was hidden. A song list
     /// keeps its hidden songs (faded, with a mark), and a row empty to begin with stays as it was.
@@ -192,65 +180,35 @@ final class AppModel {
         return s.items.contains { !hiddenKeys.contains($0.recommendationKey) }
     }
 
-    /// What each hidden item was, for the list in Settings → Privacy (items hidden before
-    /// 2.8 have no entry and show as an older record).
-    struct HiddenInfo: Codable, Equatable {
-        let title: String
-        let subtitle: String
-        let thumbnail: String?
-        let date: Date
-    }
-
-    private(set) var hiddenInfo: [String: HiddenInfo] = {
-        guard let data = UserDefaults.standard.data(forKey: "hiddenRecommendationInfo"),
-              let info = try? JSONDecoder().decode([String: HiddenInfo].self, from: data) else { return [:] }
-        return info
-    }()
-
-    /// Hidden items, the latest first.
-    var hiddenByDate: [String] {
-        hiddenKeys.sorted { a, b in
-            let da = hiddenInfo[a]?.date ?? .distantPast, db = hiddenInfo[b]?.date ?? .distantPast
-            return da != db ? da > db : a < b
-        }
-    }
-
-    private func saveHidden() {
-        let keep = Array(hiddenByDate.prefix(1000))
-        UserDefaults.standard.set(keep, forKey: "hiddenRecommendations")
-        let info = hiddenInfo.filter { keep.contains($0.key) }
-        if let data = try? JSONEncoder().encode(info) {
-            UserDefaults.standard.set(data, forKey: "hiddenRecommendationInfo")
-        }
-    }
+    typealias HiddenInfo = HiddenContentStore.HiddenInfo
 
     func hide(_ item: MediaItem) {
         let key = item.recommendationKey
         withAnimation(.soft) {
-            _ = hiddenKeys.insert(key)
-            hiddenInfo[key] = HiddenInfo(title: item.title, subtitle: item.subtitle, thumbnail: item.thumbnail, date: Date())
+            engine.hiddenContent.hide(key, info: HiddenInfo(title: item.title, subtitle: item.subtitle,
+                                                           thumbnail: item.thumbnail, date: Date()))
         }
-        saveHidden()
+        if item.isTrack, let v = item.videoId { engine.playback.leaveOut(v) }
+        if item.isArtist {
+            engine.playback.leaveOut(artistId: key)
+            // The mixes and picks made around the artist are made again.
+            PageCache.shared.markStale { $0.hasPrefix("home|") }
+        }
     }
 
     /// "Bana önerme" on a song in "Sıradaki": out of the queue at once (the engine's
     /// dislike takes it out of this and every later queue), and off every page.
     func notInterested(_ entry: QueueEntry) {
         guard let v = entry.videoId else { return }
-        withAnimation(.soft) {
-            engine.rate(videoId: v, status: .dislike)
-            _ = hiddenKeys.insert(v)
-            hiddenInfo[v] = HiddenInfo(title: entry.title, subtitle: entry.subtitle, thumbnail: entry.thumbnail, date: Date())
+        engine.rate(videoId: v, status: .dislike) { [weak self] in
+            guard let self else { return }
+            withAnimation(.soft) {
+                self.engine.hiddenContent.hide(v, info: HiddenInfo(title: entry.title, subtitle: entry.subtitle,
+                                                                      thumbnail: entry.thumbnail, date: Date()))
+            }
         }
-        saveHidden()
     }
 
-    /// Fills in what an older hidden item was (looked up when the list is shown).
-    func describeHidden(_ key: String, as info: HiddenInfo) {
-        guard hiddenKeys.contains(key), hiddenInfo[key] == nil else { return }
-        hiddenInfo[key] = info
-        saveHidden()
-    }
 
     func unhide(_ item: MediaItem) {
         unhide(key: item.recommendationKey)
@@ -258,26 +216,46 @@ final class AppModel {
 
     /// Back on every page; a disliked song is no longer disliked on YouTube either.
     func unhide(key: String) {
-        withAnimation(.soft) {
-            _ = hiddenKeys.remove(key)
-            hiddenInfo[key] = nil
+        if engine.isDisliked(key) {
+            engine.rate(videoId: key, status: .indifferent) { [weak self] in self?.removeHidden(key) }
+        } else {
+            removeHidden(key)
         }
-        if engine.isDisliked(key) { engine.rate(videoId: key, status: .indifferent) }
-        saveHidden()
+    }
+
+    private func removeHidden(_ key: String) {
+        withAnimation(.soft) {
+            engine.hiddenContent.remove(key)
+        }
     }
 
     func unhideAll() {
-        for key in hiddenKeys where engine.isDisliked(key) { engine.rate(videoId: key, status: .indifferent) }
+        let pending = hiddenKeys.filter { engine.isDisliked($0) }
+        for key in pending { unhide(key: key) }
         withAnimation(.soft) {
-            hiddenKeys = []
-            hiddenInfo = [:]
+            engine.hiddenContent.retain(pending)
         }
-        saveHidden()
     }
-
 
     private init() {
         engine = YTMusic.shared
+        engine.hiddenContent.onStorageFailure = { [weak self] in
+            self?.showNotice(M.t("İçerik tercihi bu Mac’e kaydedilemedi.", "Couldn’t save this preference on this Mac."),
+                             icon: "exclamationmark.triangle")
+        }
+        engine.hiddenContent.onRecovery = { [weak self] recovery in
+            switch recovery {
+            case .startedOver:
+                self?.showNotice(M.t("İçerik tercihleri okunamadı, yeni bir kayıt başlatıldı.", "Content preferences couldn’t be read; a new record was started."),
+                                 icon: "exclamationmark.triangle")
+            case .temporary:
+                self?.showNotice(M.t("İçerik tercihleri bu oturumda kaydedilmeyecek.", "Content preferences won’t be saved this session."),
+                                 icon: "exclamationmark.triangle")
+            }
+        }
+        engine.ratings.onRatingFailure = { [weak self] in
+            self?.showNotice(M.t("Değerlendirme kaydedilemedi.", "Couldn't save the rating."), icon: "exclamationmark.circle")
+        }
         // Cards ignore the pointer while a page scrolls under it (see ScrollAwareHover).
         ScrollActivity.start()
         AudioOutputs.shared.start()
@@ -343,8 +321,9 @@ final class AppModel {
                 openAlbum(album)
                 return
             }
-            Task {
+            engine.accountTask.start { [self] account in
                 let meta = await engine.lookUpTrack(vid)
+                guard account.isCurrent else { return }
                 if let album = meta?.album?.id {
                     openAlbum(album)
                 } else if let artist = (item.artists + (meta?.artists ?? [])).first(where: { $0.id.hasPrefix("UC") }) {
@@ -412,9 +391,11 @@ final class AppModel {
 
     /// The notifications panel under the bell at the top right.
     var showInbox = false
+    private var inboxEpoch = -1
 
     func toggleInbox() {
         if showInbox { closeInbox(); return }
+        inboxEpoch = engine.accountEpoch
         Inbox.shared.refreshIfStale()
         withAnimation(.soft) { showInbox = true }
     }
@@ -422,7 +403,7 @@ final class AppModel {
     func closeInbox() {
         guard showInbox else { return }
         withAnimation(.soft) { showInbox = false }
-        Inbox.shared.markSeen()
+        if inboxEpoch == engine.accountEpoch { Inbox.shared.markSeen() }
     }
 
     /// Opens a pasted YouTube Music or YouTube link: plays a song, video or mix, or opens a
@@ -432,7 +413,10 @@ final class AppModel {
             return M.t("Bu bir YouTube Music ya da YouTube bağlantısı değil", "That isn't a YouTube Music or YouTube link")
         }
         if case .resolve(let url) = route {
-            guard let found = await engine.resolveLink(url) else {
+            let account = engine.accountTask
+            let resolved = await engine.resolveLink(url)
+            guard account.isCurrent else { return nil }
+            guard let found = resolved else {
                 return M.t("YouTube bu bağlantıyı açamadı", "YouTube couldn't open this link")
             }
             route = found
@@ -483,30 +467,35 @@ final class AppModel {
 
     // MARK: Playback
 
-    func play(_ item: MediaItem, context: String? = nil) {
+    func play(_ item: MediaItem, context: String? = nil, shuffle: Bool = false,
+              selectedAt: ContinuousClock.Instant? = nil) {
+        let selection = selectedAt ?? (EngineLog.enabled ? ContinuousClock.Instant.now : nil)
         // An artist's radio (home page stations): YouTube Music's own radio for the artist.
         if item.kind == .artistRadio, let id = item.browseId {
-            Task {
-                guard let page = try? await engine.browse(id, params: nil),
-                      let ep = page.header?.radio ?? page.header?.shuffle ?? page.header?.play else { return }
-                engine.play(endpoint: ep, context: nil)
+            engine.accountTask.start { [self] account in
+                guard let page = try? await engine.browse(id, params: nil), account.isCurrent,
+                      // A channel that isn't an artist has no radio: its first song or video,
+                      // and what YouTube Music plays after it.
+                      let ep = page.header?.radio ?? page.header?.shuffle ?? page.header?.play
+                        ?? page.sections.flatMap(\.items).first(where: { $0.isTrack && $0.play != nil })?.play else { return }
+                engine.play(endpoint: ep, context: nil, selectedAt: selection)
             }
             return
         }
         if let ep = item.play {
-            engine.play(endpoint: ep, context: context, seed: item)
+            engine.play(endpoint: ep, context: context, seed: item, shuffle: shuffle, selectedAt: selection)
         } else if let videoId = item.videoId {
-            engine.play(endpoint: watchEndpoint(videoId: videoId, playlistId: context), context: nil, seed: item)
+            engine.play(endpoint: watchEndpoint(videoId: videoId, playlistId: context), context: nil, seed: item, shuffle: shuffle, selectedAt: selection)
         } else if let pl = item.playlistId {
-            engine.play(endpoint: watchPlaylistEndpoint(pl), context: nil)
+            engine.play(endpoint: watchPlaylistEndpoint(pl), context: nil, selectedAt: selection)
         } else if let id = item.browseId {
             // Album / artist without a direct play endpoint: load the page and play from it.
-            Task {
-                guard let page = try? await engine.browse(id, params: item.params) else { return }
+            engine.accountTask.start { [self] account in
+                guard let page = try? await engine.browse(id, params: item.params), account.isCurrent else { return }
                 if let ep = page.header?.play ?? page.header?.shuffle {
-                    engine.play(endpoint: ep, context: nil)
+                    engine.play(endpoint: ep, context: nil, selectedAt: selection)
                 } else if let first = page.sections.flatMap(\.items).first(where: { $0.isTrack }), let ep = first.play {
-                    engine.play(endpoint: ep, context: nil)
+                    engine.play(endpoint: ep, context: nil, selectedAt: selection)
                 }
             }
         }
@@ -515,16 +504,17 @@ final class AppModel {
     /// An artist's popular songs, from the top: the full list behind "Popular songs" on the
     /// artist page (a playlist), or that list's first song, or the page's own play button.
     func playPopular(artistId: String) {
-        Task {
-            guard let artist = try? await self.page(for: BrowseTarget(browseId: artistId, params: nil, kind: .artist, title: nil))
-            else { return }
+        let selection = EngineLog.enabled ? ContinuousClock.Instant.now : nil
+        engine.accountTask.start { [self] account in
+            guard let artist = try? await self.page(for: BrowseTarget(browseId: artistId, params: nil, kind: .artist, title: nil)),
+                  account.isCurrent else { return }
             let songs = artist.sections.first { $0.layout == .list && $0.hasTracks }
             if let list = songs?.more?.browseId, list.hasPrefix("VL") {
-                engine.play(endpoint: watchPlaylistEndpoint(String(list.dropFirst(2))), context: nil)
+                engine.play(endpoint: watchPlaylistEndpoint(String(list.dropFirst(2))), context: nil, selectedAt: selection)
             } else if let first = songs?.items.first(where: { $0.isTrack }) {
-                play(first)
+                play(first, selectedAt: selection)
             } else if let ep = artist.header?.play ?? artist.header?.shuffle {
-                engine.play(endpoint: ep, context: nil)
+                engine.play(endpoint: ep, context: nil, selectedAt: selection)
             }
         }
     }
@@ -532,8 +522,10 @@ final class AppModel {
     /// An artist's popular songs: the full list behind "Popular songs" on their page, or
     /// the few the page shows. Pages come from memory when recently opened.
     func popularSongs(artistId: String) async -> [MediaItem] {
+        let account = engine.accountTask
         guard let artist = try? await page(for: BrowseTarget(browseId: artistId, params: nil, kind: .artist, title: nil))
         else { return [] }
+        guard account.isCurrent else { return [] }
         let songs = artist.sections.first { $0.layout == .list && $0.hasTracks }
         if let list = songs?.more?.browseId, list.hasPrefix("VL"),
            let full = try? await page(for: BrowseTarget(browseId: list, params: nil, kind: .playlist, title: nil)) {
@@ -545,9 +537,9 @@ final class AppModel {
 
     func shuffle(_ item: MediaItem) {
         if let pl = item.playlistId {
-            engine.play(endpoint: watchPlaylistEndpoint(pl, params: "wAEB"), context: nil)
+            engine.play(endpoint: watchPlaylistEndpoint(pl), context: nil, shuffle: true)
         } else {
-            play(item)
+            play(item, shuffle: true)
         }
     }
 
@@ -587,8 +579,11 @@ final class AppModel {
     /// "Sıradaki Olarak Çal" (`next`) / "Sıraya Ekle". With nothing playing it simply plays.
     func enqueue(_ item: MediaItem, next: Bool) {
         guard engine.track != nil else { play(item); return }
-        Task {
+        let generation = engine.queueGeneration
+        engine.accountTask.start { [self] account in
+            guard generation == engine.queueGeneration else { return }
             let rows = await queueRows(for: item)
+            guard account.isCurrent, generation == engine.queueGeneration else { return }
             guard !rows.isEmpty else {
                 showNotice(M.t("Sıraya eklenemedi", "Couldn't add to the queue"), icon: "exclamationmark.circle")
                 return
@@ -612,8 +607,11 @@ final class AppModel {
     /// The songs behind a card: a song as its own queue describes it (large cover, album),
     /// keeping the card's title and artists; an album's or playlist's songs.
     private func queueRows(for item: MediaItem) async -> [QueueEntry] {
+        let generation = engine.queueGeneration
+        let account = engine.accountTask
         if let v = item.videoId {
             var rows = await engine.queueRows(endpoint: watchEndpoint(videoId: v), single: v)
+            guard account.isCurrent, generation == engine.queueGeneration else { return [] }
             if rows.isEmpty {
                 let names = item.artists.map(\.name).joined(separator: ", ")
                 rows = [QueueEntry(index: 0, title: item.title, subtitle: names.isEmpty ? item.subtitle : names,
@@ -629,7 +627,7 @@ final class AppModel {
         if endpoint == nil, let id = item.browseId, let page = try? await engine.browse(id, params: item.params) {
             endpoint = page.header?.play ?? page.sections.flatMap(\.items).first(where: { $0.isTrack })?.play
         }
-        guard let ep = endpoint else { return [] }
+        guard account.isCurrent, generation == engine.queueGeneration, let ep = endpoint else { return [] }
         return await engine.queueRows(endpoint: ep)
     }
 
@@ -656,6 +654,28 @@ final class AppModel {
     /// Bumped by "Yenile": the page on screen fetches itself again.
     var refreshToken = 0
 
+    /// "Yes, mine" to the question about an earlier version's records.
+    func claimLegacyData() {
+        engine.accountTask.start { [self] account in
+            let done = await engine.claimLegacyData()
+            guard account.isCurrent else { return }
+            if done {
+                recordsReplaced()
+                showNotice(M.t("Eski kayıtların bu hesaba eklendi.", "Your earlier records were added to this account."), icon: "checkmark.circle")
+            } else {
+                showNotice(M.t("Eski kayıtlar eklenemedi; sonraki açılışta yeniden sorulacak.", "Couldn’t add the earlier records; you’ll be asked again next time."), icon: "exclamationmark.circle")
+            }
+        }
+    }
+
+    /// What was made without the joined records is made again.
+    private func recordsReplaced() {
+        Inbox.shared.reset()
+        NewReleases.reset()
+        let releases = SidebarItem.newReleases.browseTarget.map(PageCache.page)
+        PageCache.shared.forget { $0.hasPrefix("home|") || $0 == releases }
+    }
+
     func refresh() {
         let cache = PageCache.shared
         if let top = path.last {
@@ -664,9 +684,9 @@ final class AppModel {
         } else if section == .home {
             cache.markStale { $0.hasPrefix("home|") }
         } else if section == .search {
-            cache.markStale { $0.hasPrefix("search|") }
+            cache.markStale { $0.hasPrefix("search|") || $0.hasPrefix("youtube|") }
         } else if section == .library {
-            Task { await engine.loadLibrary() }
+            engine.accountTask.start { [self] _ in await engine.loadLibrary() }
         } else if let t = section.browseTarget {
             let key = PageCache.page(t)
             cache.markStale { $0 == key }

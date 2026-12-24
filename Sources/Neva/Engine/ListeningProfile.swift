@@ -1,12 +1,34 @@
 import Foundation
 
-/// What the listening history says about taste: a score per song and per artist, built
-/// fresh each time it's needed (nothing derived is stored).
+/// What was played and liked says about taste: a score per song and per artist, built fresh
+/// each time it's needed (nothing derived is stored). The app makes it from YouTube Music's
+/// history and liked songs (YTMusic.taste); no record of its own is kept on this Mac.
 ///
 /// Per play: finished (or a set heard for 10+ minutes) counts +1, a skip within the first
 /// 30 seconds −1, anything in between by how much was heard. Likes add, dislikes take a
 /// song out. Older plays count less (half as much after 30 days).
 struct ListeningProfile {
+    /// One play.
+    struct Play {
+        let t: Int           // when (Unix time)
+        let v: String        // videoId
+        let ti: String       // title
+        let ar: [String]     // artist names
+        let ai: [String]     // artist ids
+        let ty: String?      // YouTube's type: ATV (song), OMV (music video), UGC (upload)…
+        let len: Int         // length, seconds
+        let heard: Int       // seconds heard
+        let end: String      // "done" (finished), "skip" or "stop"
+        var th: String? = nil // cover
+    }
+
+    /// A like / dislike / removed rating.
+    struct Rating {
+        let t: Int
+        let v: String
+        let s: String        // LIKE, DISLIKE, INDIFFERENT
+    }
+
     struct Track {
         let videoId: String
         var title: String
@@ -33,20 +55,20 @@ struct ListeningProfile {
     /// Normalised artist name → seconds heard, all time.
     private(set) var artistSeconds: [String: Double] = [:]
 
+    /// Keep only IDs into the final track table. Long sets can represent an
+    /// artist in listening history, but cannot start an artist mix.
+    private struct ArtistSelection {
+        var best: String
+        var bestSong: String?
+    }
+    private var artistIndex: [String: ArtistSelection] = [:]
+
     /// Too little history to shape anything yet.
     var isEmpty: Bool { playCount < 8 }
 
     static let halfLifeDays: Double = 30
 
-    /// Reads the history off the main thread.
-    static func load() async -> ListeningProfile {
-        await Task.detached(priority: .utility) {
-            let (plays, ratings) = ListeningLog.shared.read()
-            return ListeningProfile(plays: plays, ratings: ratings, now: Date())
-        }.value
-    }
-
-    init(plays: [ListeningLog.Play], ratings: [ListeningLog.Rating], now: Date) {
+    init(plays: [Play], ratings: [Rating], now: Date) {
         let nowT = now.timeIntervalSince1970
         func weight(_ t: Int) -> Double {
             pow(0.5, max(0, nowT - Double(t)) / 86_400 / Self.halfLifeDays)
@@ -79,7 +101,9 @@ struct ListeningProfile {
                 artistSeconds[Self.key(name), default: 0] += heard
             }
         }
-        for r in ratings {
+        // Ratings are states. Only the last choice for a song affects its score.
+        var rated = Set<String>()
+        for r in ratings.reversed() where rated.insert(r.v).inserted {
             guard var tr = tracks[r.v] else { continue }
             switch r.s {
             case "LIKE": tr.score += 2 * weight(r.t); tr.disliked = false
@@ -92,6 +116,16 @@ struct ListeningProfile {
         for tr in tracks.values where !tr.disliked {
             for name in tr.artists.prefix(2) {
                 let key = Self.key(name)
+                // Match max(by:) on the same tracks.values traversal, retaining the
+                // first equal score. Listening time includes even an empty key.
+                var selection = artistIndex[key] ?? ArtistSelection(best: tr.videoId)
+                if let current = tracks[selection.best], current.score < tr.score {
+                    selection.best = tr.videoId
+                }
+                if !tr.isSet, (selection.bestSong.flatMap { tracks[$0]?.score } ?? -.infinity) < tr.score {
+                    selection.bestSong = tr.videoId
+                }
+                artistIndex[key] = selection
                 guard !key.isEmpty else { continue }
                 artistScores[key, default: 0] += tr.score
                 if artistNames[key] == nil { artistNames[key] = name }
@@ -133,10 +167,9 @@ struct ListeningProfile {
         let ranked = artistScores.filter { $0.value >= 1 }.sorted { $0.value > $1.value }
         var out: [(name: String, seed: Track)] = []
         for (key, _) in ranked {
-            let best = tracks.values
-                .filter { t in !t.disliked && !t.isSet && t.artists.prefix(2).contains { Self.key($0) == key } }
-                .max { $0.score < $1.score }
-            if let best, let name = artistNames[key] { out.append((name: name, seed: best)) }
+            if let id = artistIndex[key]?.bestSong, let best = tracks[id], let name = artistNames[key] {
+                out.append((name: name, seed: best))
+            }
             if out.count == limit { break }
         }
         return out
@@ -152,25 +185,6 @@ struct ListeningProfile {
         tracks.values
             .filter { !$0.disliked && $0.finished > 0 }
             .sorted { ($0.finished, $0.score) > ($1.finished, $1.score) }
-            .prefix(limit)
-            .map { $0 }
-    }
-
-    /// Songs heard lately (not the ones skipped or disliked), most recent first.
-    func recent(limit: Int) -> [Track] {
-        tracks.values
-            .filter { !$0.disliked && $0.score > -0.5 && $0.finished > 0 }
-            .sorted { $0.last > $1.last }
-            .prefix(limit)
-            .map { $0 }
-    }
-
-    /// Long recordings started lately but not finished ("Kaldığın yerden devam et").
-    func unfinished(limit: Int, now: Date = Date()) -> [Track] {
-        let since = Int(now.timeIntervalSince1970) - 30 * 86_400
-        return tracks.values
-            .filter { !$0.disliked && $0.finished == 0 && $0.length >= 600 && $0.earlySkips == 0 && $0.last >= since }
-            .sorted { $0.last > $1.last }
             .prefix(limit)
             .map { $0 }
     }
@@ -198,13 +212,22 @@ struct ListeningProfile {
     func topListened(limit: Int) -> [HeardArtist] {
         let ranked = artistSeconds.sorted { $0.value > $1.value }.prefix(limit)
         return ranked.compactMap { key, _ in
-            let best = tracks.values
-                .filter { t in !t.disliked && t.artists.prefix(2).contains { Self.key($0) == key } }
-                .max { $0.score < $1.score }
-            guard let best, let i = best.artists.firstIndex(where: { Self.key($0) == key }) else { return nil }
+            guard let videoId = artistIndex[key]?.best, let best = tracks[videoId],
+                  let i = best.artists.firstIndex(where: { Self.key($0) == key }) else { return nil }
             let id = i < best.artistIds.count ? best.artistIds[i] : nil
             return HeardArtist(name: best.artists[i], id: id, cover: best.cover)
         }
+    }
+
+    /// Rank off the main actor. Each list has its own limit. Callers decide
+    /// how to handle overlaps and artists missing a channel ID.
+    nonisolated func rankedArtists(limitPerList: Int) async throws -> [HeardArtist] {
+        try Task.checkCancellation()
+        let recent = recentArtists(limit: limitPerList)
+        try Task.checkCancellation()
+        let longest = topListened(limit: limitPerList)
+        try Task.checkCancellation()
+        return recent + longest
     }
 
     /// Sets listened to well, to look for similar ones.

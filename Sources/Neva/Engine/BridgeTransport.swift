@@ -1,5 +1,11 @@
 import Foundation
 
+/// Typed commands for services sharing the current session.
+@MainActor
+protocol CommandSource: AnyObject {
+    func call<T: Decodable>(_ name: String, _ args: [String: Any], as type: T.Type) async throws -> T
+}
+
 /// The data script seen from Swift: one of its commands, called by name with its arguments
 /// as JSON, answers with JSON. `NativeCore` runs the real script in JavaScriptCore; tests
 /// give the engine's callers (`StreamResolver`, for one) a stand-in that answers canned

@@ -41,10 +41,77 @@
       // YouTube's own reason ("Request contains an invalid argument." …), for the log.
       let reason = '';
       try { reason = JSON.parse(out.body)?.error?.message || ''; } catch (e) { /* not JSON */ }
-      throw new Error((uiTurkish ? `YouTube ${out.status} hatası (${endpoint})` : `YouTube error ${out.status} (${endpoint})`)
-        + (reason ? ': ' + reason : ''));
+      throw Object.assign(new Error(say('YouTube {0} hatası ({1})', 'YouTube error {0} ({1})', out.status, endpoint)
+        + (reason ? ': ' + reason : '')), { status: out.status });
     }
     return JSON.parse(out.body);
+  }
+
+  // Regular YouTube's own players, asked with the account for videos YouTube Music doesn't
+  // play (not music, or kept off it). The first one that gives a plain AAC file is used:
+  // the TV one needs neither another player script nor a proof-of-origin token; the web ones
+  // need no such token on Premium. Names and versions as in yt-dlp (2026.12.12).
+  const YT_PLAYERS = [
+    { id: '7', client: { clientName: 'TVHTML5', clientVersion: '5.20260707', deviceMake: 'Samsung', deviceModel: 'UKS9800', osName: 'Tizen', osVersion: '2.4.0',
+      userAgent: 'Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/2.4.0 TV Safari/538.1' } },
+    { id: '1', client: { clientName: 'WEB', clientVersion: '2.20260708.00.00' } },
+    { id: '62', client: { clientName: 'WEB_CREATOR', clientVersion: '1.20260708.06.00' } },
+  ];
+
+  async function ytPlayer(player, body) {
+    const cfg = window.ytcfg;
+    const base = cfg.get('INNERTUBE_CONTEXT') || {};
+    const visitor = cfg.get('VISITOR_DATA') || base.client?.visitorData;
+    const client = Object.assign({ hl: base.client?.hl || 'en', gl: base.client?.gl }, visitor ? { visitorData: visitor } : {}, player.client);
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-Goog-AuthUser': String(cfg.get('SESSION_INDEX') ?? 0),
+      'X-Origin': WEB_ORIGIN,
+      'X-Youtube-Client-Name': player.id,
+      'X-Youtube-Client-Version': player.client.clientVersion,
+      Origin: WEB_ORIGIN,
+      Referer: WEB_ORIGIN + '/',
+    };
+    if (player.client.userAgent) headers['User-Agent'] = player.client.userAgent;
+    if (visitor) headers['X-Goog-Visitor-Id'] = visitor;
+    const pageId = cfg.get('DELEGATED_SESSION_ID');
+    if (pageId) headers['X-Goog-PageId'] = pageId;
+    const context = { client, user: base.user || {}, request: { useSsl: true } };
+    const out = await http(`${WEB_ORIGIN}/youtubei/v1/player?prettyPrint=false`, 'POST', headers,
+      JSON.stringify(Object.assign({ context }, body)), cfg.get('LOGGED_IN') ? WEB_ORIGIN : '');
+    if (out.status < 200 || out.status >= 300) throw new Error('HTTP ' + out.status);
+    return JSON.parse(out.body);
+  }
+
+  // What the app needs of a player's answer: may it be played, and its audio files.
+  function playerAnswer(r) {
+    const ps = r.playabilityStatus || {};
+    const sd = r.streamingData || {};
+    return {
+      status: ps.status || '',
+      reason: ps.reason || text(ps.errorScreen?.playerErrorMessageRenderer?.reason) || '',
+      videoId: r.videoDetails?.videoId || null,
+      length: Number(r.videoDetails?.lengthSeconds) || 0,
+      formats: (sd.adaptiveFormats || []).filter((f) => String(f.mimeType || '').startsWith('audio/')).map((f) => ({
+        itag: f.itag || 0,
+        mimeType: f.mimeType || '',
+        bitrate: f.bitrate || 0,
+        averageBitrate: f.averageBitrate || 0,
+        url: f.url || null,
+        cipher: f.signatureCipher || f.cipher || null,
+        approxDurationMs: f.approxDurationMs || null,
+        // Where the file's header and its index (time → byte table) sit.
+        initRange: f.initRange ? [Number(f.initRange.start), Number(f.initRange.end)] : null,
+        indexRange: f.indexRange ? [Number(f.indexRange.start), Number(f.indexRange.end)] : null,
+        drc: !!f.isDrc,
+        isDefault: f.audioTrack ? f.audioTrack.audioIsDefault !== false : true,
+        // How much louder than YouTube's reference level this file is (dB).
+        loudnessDb: typeof f.loudnessDb === 'number' ? f.loudnessDb : null,
+      })),
+      loudnessDb: typeof r.playerConfig?.audioConfig?.loudnessDb === 'number' ? r.playerConfig.audioConfig.loudnessDb : null,
+      hls: sd.hlsManifestUrl || null,
+      sabr: !!sd.serverAbrStreamingUrl,
+    };
   }
 
   // "1:02:33" → 3753; anything else (live, premieres, "Mix") → 0.
@@ -54,15 +121,27 @@
     return m[3] != null ? (+m[1] * 3600 + +m[2] * 60 + +m[3]) : (+m[1] * 60 + +m[2]);
   }
 
-  // "3 gün önce", "2 weeks ago" → days (0 for minutes and hours); null when not shown.
+  // How each language writes a unit of time after a number, in days (hours and minutes
+  // included, so uploads of the same day still come in order). Long words first.
+  const AGE = [
+    [1 / 86400, 'saniye|seconds?|segundos?|secondes?|sekunden?|second[oi]|секунд[аыу]?', '秒|초'],
+    [1 / 1440, 'dakika|minut(?:es|en|os|[eoi])?|минут[аыу]?', '分|분'],
+    [1 / 24, 'saat|hours?|horas?|heures?|stunden?|or[ae]|час(?:а|ов)?', '時間|시간'],
+    [1, 'gün|days?|d[ií]as?|jours?|tag(?:en|e)?|giorn[oi]|день|дня|дней', '日|일'],
+    [7, 'hafta|weeks?|semanas?|semaines?|wochen?|settiman[ae]|недел[юиья]', '週間|주'],
+    [30, 'ay|months?|m[eê]s(?:es)?|mois|monat(?:en|e)?|mes[ei]|месяц(?:а|ев)?', 'か月|ヶ月|カ月|개월|달'],
+    [365, 'yıl|years?|años?|anos?|ans?|jahr(?:en|e)?|ann[oi]|года?|лет', '年|년'],
+  ].map(([days, words, cjk]) => [days, new RegExp(`(\\d+)\\s*(?:(?:${words})(?![\\p{L}])|(?:${cjk}))`, 'u')]);
+
+  // "3 gün önce", "2 weeks ago", "hace 3 días", "3 日前" → days (0 for minutes and hours);
+  // null when not shown.
   function ageDays(t) {
-    const m = String(t || '').toLowerCase()
-      .match(/(\d+)\s*(saniye|dakika|saat|gün|hafta|ay|yıl|second|minute|hour|day|week|month|year)/);
-    if (!m) return null;
-    // In days, hours and minutes included, so uploads of the same day still come in order.
-    const unit = { saniye: 1 / 86400, dakika: 1 / 1440, saat: 1 / 24, second: 1 / 86400, minute: 1 / 1440, hour: 1 / 24, 'gün': 1, day: 1,
-      hafta: 7, week: 7, ay: 30, month: 30, 'yıl': 365, year: 365 }[m[2]];
-    return unit == null ? null : +m[1] * unit;
+    const s = String(t || '').toLowerCase();
+    for (const [days, re] of AGE) {
+      const m = s.match(re);
+      if (m) return +m[1] * days;
+    }
+    return null;
   }
 
   // The channels behind a video: several for a collaboration ("A ve B"), from the parts of
@@ -86,7 +165,7 @@
     })(root);
     const single = firstId ? [{ id: firstId, name: label }] : [];
     if (out.length < 2) return single;
-    const parts = String(label).split(/\s*(?:,|&| ve | and | x )\s*/i).filter(Boolean);
+    const parts = String(label).split(/\s*(?:,|、|&| ve | and | und | et | y | e | и | 및 | x )\s*/i).filter(Boolean);
     out.forEach((c, i) => { if (!c.name && parts.length === out.length) c.name = parts[i]; });
     const named = out.filter((c) => c.name);
     return named.length >= 2 ? named : single;
@@ -199,7 +278,7 @@
     return list.filter((x) => !seen.has(ytKey(x)) && seen.add(ytKey(x)));
   }
 
-  const MUSIC_CHIP = /^(müzik|music|musik|musique|música|musica|muziek|muzyka)$/i;
+  const MUSIC_CHIP = /^(müzik|music|musik|musique|música|musica|muziek|muzyka|музыка|音楽|음악)$/i;
 
   function ytChipToken(r, re) {
     const bar = findKey(r, 'feedFilterChipBarRenderer');
@@ -359,7 +438,7 @@
   // Videos' own view counts, written as YouTube Music writes play counts ("1,6 Mr").
   async function viewCounts(ids, why = []) {
     const out = {};
-    const fmt = new Intl.NumberFormat(uiTurkish ? 'tr' : 'en', { notation: 'compact', maximumFractionDigits: 1 });
+    const fmt = new Intl.NumberFormat(uiLang, { notation: 'compact', maximumFractionDigits: 1 });
     await Promise.all(ids.map(async (id) => {
       // The watch page's short count ("1,6 Mr görüntüleme") first: YouTube asks less of it
       // than of the player data, which can come back refused.

@@ -47,38 +47,101 @@ struct ContentBackground: View {
 struct AmbientField: View {
     /// Per-pane strength (the sidebar and side panel show it a little softer).
     var strength: Double = 1
+    var panel: PanelFieldCache? = nil
+    @Environment(\.density) private var density
+    @Environment(\.displayScale) private var scale
     @Environment(AppModel.self) private var app
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.ambientFieldSize) private var fieldSize
     private let theme = ThemeStore.shared
-    private static let glowScale: CGFloat = 8
 
     var body: some View {
         if theme.background.isAnimated {
             let k = (scheme == .dark ? 1.0 : 0.6) * min(1, max(0.2, theme.ambientIntensity)) * strength
-            let palette = AmbientPalette(accent: Color.brand)
+            let accent = Color.brand
             let t = AmbientPhase.value(for: app.engine.track?.videoId)
             GeometryReader { geo in
                 let frame = geo.frame(in: .global)
                 let field = CGSize(width: max(fieldSize.width, frame.maxX, 1),
                                    height: max(fieldSize.height, frame.maxY, 1))
                 ZStack {
-                    pattern(t: t, frame: frame, field: field, size: geo.size, palette: palette, k: k)
+                    slice(t: t, frame: frame, field: field, accent: accent, k: k)
                         .id(t)
                         .transition(.opacity)
                 }
                 .animation(reduceMotion ? nil : .easeInOut(duration: 1.8), value: t)
             }
             .allowsHitTesting(false)
+            .onDisappear { panel?.clear() }
         } else {
             Color.clear
         }
     }
 
-    private func pattern(t: Double, frame: CGRect, field: CGSize, size: CGSize,
-                         palette: AmbientPalette, k: Double) -> some View {
-        let glow = Self.glowScale
+    @ViewBuilder
+    private func slice(t: Double, frame: CGRect, field: CGSize, accent: Color, k: Double) -> some View {
+        let width = density.sidePanel + density.gutter
+        let outer = CGRect(x: frame.minX, y: 0, width: width, height: field.height)
+        if let panel, outer.contains(frame),
+           let image = panel.image(for: .init(frame: outer, field: field, t: t, accent: accent,
+                                              k: k, scheme: scheme, scale: scale)) {
+            Image(decorative: image, scale: scale)
+                .offset(y: -frame.minY)
+                .frame(width: frame.width, height: frame.height, alignment: .topLeading)
+                .clipped()
+        } else {
+            AmbientPattern(frame: frame, field: field, t: t, palette: AmbientPalette(accent: accent), k: k)
+        }
+    }
+}
+
+/// Keep only the latest window-aligned panel texture. The material and its
+/// rounded clip stay between the two consumers, just as for separate fields.
+@MainActor
+final class PanelFieldCache {
+    struct Key: Equatable {
+        let frame: CGRect
+        let field: CGSize
+        let t: Double
+        let accent: Color
+        let k: Double
+        let scheme: ColorScheme
+        let scale: CGFloat
+    }
+
+    private var last: (Key, CGImage)?
+    func clear() { last = nil }
+
+    func image(for key: Key) -> CGImage? {
+        if let last, last.0 == key { return last.1 }
+        clear()
+        // Fall back to the original canvases on unusually large displays.
+        let limit = 12 * 1024 * 1024
+        let size = key.frame.size
+        guard size.width > 0, size.height > 0, key.scale > 0,
+              ceil(size.width * key.scale) * ceil(size.height * key.scale) <= CGFloat(limit / 4)
+        else { return nil }
+        let pattern = AmbientPattern(frame: key.frame, field: key.field, t: key.t,
+                                     palette: AmbientPalette(accent: key.accent), k: key.k)
+        let renderer = ImageRenderer(content: pattern.environment(\.colorScheme, key.scheme))
+        renderer.scale = key.scale
+        guard let image = renderer.cgImage, image.bytesPerRow * image.height <= limit else { return nil }
+        last = (key, image)
+        return image
+    }
+}
+
+private struct AmbientPattern: View {
+    let frame: CGRect
+    let field: CGSize
+    let t: Double
+    let palette: AmbientPalette
+    let k: Double
+
+    var body: some View {
+        let glow: CGFloat = 8
+        let size = frame.size
         return ZStack(alignment: .topLeading) {
             // The soft light is blurry by nature: drawn at 1/8 size (1/64 of the pixels).
             Canvas { g, _ in

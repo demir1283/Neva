@@ -1,103 +1,139 @@
 <p align="center">
-  <img src="docs/icon.png" width="128" height="128" alt="Neva app icon">
+  <img src="docs/screenshots/hero.webp" alt="Neva: the home page, with an artist page and Moods & Genres behind it">
 </p>
 
-<h1 align="center">Neva</h1>
+<h3 align="center">YouTube Music, designed again for the Mac.</h3>
 
 <p align="center">
-  <b>Your YouTube Music as a native Mac app — with its own home page, its own player and its own design.</b>
+  Your library and the whole catalogue, in an app drawn from scratch:<br>
+  its own look, its own home page, its own player. Nothing of the web page is left.
 </p>
 
 <p align="center">
-  <img alt="Version 3.6.0" src="https://img.shields.io/badge/version-3.6.0-ff2d55">
+  <img alt="Version 4.0.0" src="https://img.shields.io/badge/version-4.0.0-ff2d55">
   <img alt="macOS 14+" src="https://img.shields.io/badge/macOS-14%2B-000000?logo=apple">
+  <img alt="10 languages" src="https://img.shields.io/badge/languages-10-8b3bd6">
   <img alt="Swift 5.9" src="https://img.shields.io/badge/Swift-5.9-F05138?logo=swift&logoColor=white">
   <img alt="MIT License" src="https://img.shields.io/badge/license-MIT-3c8dbc">
 </p>
 
 <p align="center">
-  <b>English</b> · <a href="README.tr.md">Türkçe</a>
+  <a href="https://github.com/demir1283/Neva/releases/latest/download/neva.dmg"><b>⬇︎ Download for macOS</b></a>
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/artist-page.png" alt="An artist page: the banner melting into the page, the artist's round photo beside their name, top songs with their plays, lyrics and the queue beside it">
+  <b>English</b> · <a href="README.tr.md">Türkçe</a> &nbsp;|&nbsp;
+  <a href="#install">Install</a> · <a href="#whats-new-in-40">What's new in 4.0</a> · <a href="#privacy">Privacy</a> · <a href="CHANGELOG.md">Changelog</a>
 </p>
-
-<p align="center">
-  <a href="#install"><b>Install</b></a> · <a href="#features">Features</a> · <a href="#privacy">Privacy</a> · <a href="CHANGELOG.md">Changelog</a>
-</p>
-
-Neva is a YouTube Music client for the Mac, written from scratch in SwiftUI. You sign in with your own account and play your own library and YouTube Music's whole catalogue — but what you see is not YouTube Music's web page in a window. The app decides for itself what goes on the home page, what a radio plays next and what is new for you, from what you listen to on this Mac, and plays it with Apple's own audio player.
 
 > **Unofficial.** Not affiliated with YouTube or Google. “YouTube” and “YouTube Music” are trademarks of Google LLC. You need your own YouTube Music account; Premium unlocks the best audio quality.
 
-## What makes it different
+## A look of its own
+
+Neva doesn't imitate another player, and it isn't a web page in a window. Every page was drawn for it, around one idea: **the music brings the colour.** The app itself stays calm and out of the way, with thin lines flowing slowly behind everything, and the covers and the artists light it up.
+
+### Artists get a stage
+
+<p align="center">
+  <img src="docs/screenshots/artist-page.webp" alt="An artist page: a wide photo dissolving into the page, the artist's portrait beside their name, top songs with their plays, albums, lyrics and the queue">
+</p>
+
+The artist's own wide photo dissolves into the page, with no frame and no hard edge. Their portrait sits beside their name, their most played songs right below it, and albums, singles and videos follow in rows as wide as your window.
+
+### Moods with a hand of cards
+
+<p align="center">
+  <img src="docs/screenshots/moods-genres.webp" alt="Moods and genres: a card in its own colour for each, with tilted covers whose colours glow into it">
+</p>
+
+Every mood and genre has its own colour and carries the covers of its top lists where you live. The cover's light spills into the card, and the covers fan out under the pointer like a hand of cards.
+
+### Lists that breathe
+
+<p align="center">
+  <img src="docs/screenshots/playlist.webp" alt="A playlist: cover, title and buttons above an airy song list with artist, album, plays and length columns">
+</p>
+
+Title, artist, album, plays and length, each in a column of its own, with room around them. The lines keep flowing softly underneath, and the player floats above it all as a single piece of glass.
+
+**Make it yours:** twelve accent colours, light and dark mode, and a background you can turn up, turn down or switch off. On macOS 26 and later, Neva wears Liquid Glass. (The screens here are in Turkish, one of its ten languages.)
+
+## An interface that holds still
+
+A beautiful app also has to be a calm one. Version 4.0 is built around that.
+
+- **What you are looking at stays.** The showcase opens with its whole set and keeps it; it isn't swapped for another a few seconds later.
+- **Nothing pops.** Pages, rows and panels fade and settle into place. Songs ease in and out too.
+- **Scrolling comes first.** Heavy work waits until your hand stops. In our own measurements, late frames on the home page fell from about 12 in 100 to 1 or 2.
+- **A bad answer doesn't break the page.** When YouTube sends an empty or half-finished list, Neva asks again and keeps what you already had.
+- **The music finds a way.** If one route to a song is refused, Neva tries the next before it moves on.
+- **Your choices are safe.** What you hid is kept separately for each account, and a damaged file is set aside instead of locking you out.
+
+## A home page that is about you
+
+It isn't YouTube Music's feed. Neva puts it together from your YouTube Music history and likes, the artists you follow, the music catalogue and regular YouTube.
+
+- **Picked for you:** a wide showcase of twenty picks, each on its artist's photo and in its own light.
+- **Stations** with the artists' own portraits, drawn anew from the artists you follow each time.
+- **Notifications for you:** new songs, albums and sets from the artists and channels you follow. No Shorts.
+- Quick picks, mixes, artists like the ones you love, long sets in your genres, and what you played lately on any device.
+
+## Everything you came for
 
 <table>
 <tr>
-<td width="33%" valign="top">
-
-### Its own algorithm
-
-The home page isn't YouTube Music's feed. It is put together on your Mac each time you open it, from your listening history, the artists you follow, YouTube Music's catalogue and regular YouTube: artist stations, quick picks, mixes around the artists you play most, artists like the ones you love, long sets in the genres you listen to. Radios are tidied up — official versions first, each song once — and new releases and notifications come only from the artists and channels you follow.
-
-</td>
-<td width="33%" valign="top">
-
-### Its own design
-
-Designed and built for the Mac from the first line: a slowly moving ambient background, tall station cards with the artists' own photos, a deck of picks that turns by itself, artist pages with the artist's portrait, a summary of your listening and a side panel for lyrics and the queue. Nothing jumps: views fade in, and songs ease in and out. Liquid Glass on macOS 26, light and dark mode, a choice of accent colours.
-
-</td>
-<td width="33%" valign="top">
-
-### Its own player
-
-No browser and no web player inside: the stream YouTube serves is played as it is by Apple's AVPlayer — 256 kbps AAC with Premium. Even volume between songs, crossfade, a sleep timer, and a sound output of its own (a speaker, Bluetooth, USB, a display, or AirPlay). About 1.5 % CPU and ~170 MB of memory while playing in the background.
-
-</td>
-</tr>
-</table>
-
-## A closer look
-
-<table>
-<tr>
-<td width="75%"><img src="docs/screenshots/home.png" alt="The home page"></td>
-<td width="25%"><img src="docs/screenshots/notifications.png" alt="New music from the artists you follow"></td>
-</tr>
-<tr>
-<td align="center"><sub>A home page of its own · picks for you, the artists you follow and a greeting that changes</sub></td>
-<td align="center"><sub>New music from the artists and channels you follow</sub></td>
-</tr>
-</table>
-
-## Features
+<td width="50%" valign="top">
 
 **Listening**
-- Even volume between songs, measured by YouTube for every song.
-- Crossfade of 3 to 12 seconds, from a button in the player bar; never within an album played in order or a DJ set.
-- Playing, pausing and changing songs ease in and out; a song that simply ends hands over to the next as it is.
-- Sleep timer: after 15 minutes to 1.5 hours, or at the end of the song, fading out.
-- Time-synced lyrics and the queue in a side panel, and a sound output for this app only.
+- Up to 256 kbps AAC with Premium, played by Apple's own audio player
+- Even volume from song to song
+- Crossfade of 3 to 12 seconds, never inside an album or a DJ set
+- Time-synced lyrics, and set lists for long sets: click a song to jump to it
+- Sleep timer, and a sound output just for Neva: speaker, Bluetooth, USB or AirPlay
 
-**Discovery**
-- A home page built for you, with artist stations, quick picks, mixes, similar artists and long sets.
-- New releases from the artists you follow and the ones you listen to.
-- A bell with the latest music from the artists and channels you follow — singles, albums and uploads, no Shorts.
-- Your listening: your top artists, channels and songs of the week, month, year or all time.
+</td>
+<td width="50%" valign="top">
+
+**Finding**
+- Search YouTube Music **and** regular YouTube, for the old concert somebody uploaded years ago
+- Paste any YouTube or YouTube Music link into the search field
+- New releases from the artists you follow and listen to
+- **Don't recommend:** hide an artist, album, playlist or song. It fades in lists, and the queue skips it
+
+</td>
+</tr>
+<tr>
+<td valign="top">
 
 **Your library**
-- Playlists, albums, artists, liked music and history; create, edit and reorder playlists.
-- Search with suggestions as you type.
-- Disliked content in one place, ready to bring back.
+- Playlists, albums, artists, podcasts, likes and history
+- Create, edit and reorder playlists
+- Play Next, Add to Queue, and a queue you can rearrange
+
+</td>
+<td valign="top">
 
 **On the Mac**
-- Media keys, Control Center, the Dock menu and keyboard shortcuts.
-- English or Turkish, following your Mac or your choice.
-- Updates from inside the app, and a question before quitting while music plays.
+- Media keys, Control Center, the Dock menu, keyboard shortcuts
+- 10 languages: English, Turkish, German, Spanish, French, Italian, Portuguese (Brazil), Russian, Japanese, Korean
+- Signed updates from inside the app
 
-## What's new
+</td>
+</tr>
+</table>
+
+## What's new in 4.0
+
+- **A new home page:** a showcase that opens complete and stays put, stations with the artists' portraits, and suggestions made from your YouTube Music history and likes, whatever device you listened on.
+- **Much smoother scrolling**, and a calmer app all round.
+- **Regular YouTube in search:** a row of its own, a filter, and “Over 20 minutes” for concerts and sets.
+- **Videos YouTube Music refuses now play**, with your account, through regular YouTube.
+- **Don't recommend**, for a whole artist from their page, or for any album, playlist, single or song.
+- **10 languages** instead of two.
+- **Your listening is no longer recorded on your Mac.** The Your Listening summary is gone with it, and the old record is deleted the first time 4.0 opens.
+
+<details>
+<summary><b>Earlier versions</b></summary>
 
 - **3.6 — Signed updates and a faster start:** an update is installed only when its disk image carries the project's signature; the home page shows as soon as YouTube Music's own home has come, Picked for you included, and fills in as the rest arrives; share a song from the player bar (copy its link, X, WhatsApp, Telegram, Messages, Mail); crossfade has its own panel; fewer "too many requests" from YouTube; Neva with a capital N, and one Neva at a time.
 - **3.5 — Neva:** the app has a new name, and the same settings, sign-in and history; Picked for you is a showcase in its artist's own colours, beside larger stations on the artists' photos; the player bar's line flows; set lists come from 1001Tracklists too when YouTube has none; the top result glows in its cover's colours.
@@ -108,6 +144,8 @@ No browser and no web player inside: the stream YouTube serves is played as it i
 - **3.1 — Notifications and crossfade:** a bell with the new singles, albums and uploads of the artists and channels you follow; crossfade from the player bar; playing and pausing ease in and out. 3.1.1 keeps songs playing with YouTube's new player.
 - **3.0 — Even volume, sleep timer, your listening:** a summary of your listening, a redesigned home page and artist pages with the artists' own photos, mixes you can open, and disliked content you can bring back.
 - **2.7 — Updates from inside the app:** a new version shows up in the sidebar; one click pulls and builds it.
+
+</details>
 
 The full list is in the [changelog](CHANGELOG.md).
 
@@ -156,8 +194,8 @@ A copy built this way updates itself from the same folder: **Update** runs `git 
 ## Privacy
 
 - **Your password never touches the app.** You sign in on Google's own page; the app keeps only the session cookies, on your Mac. **Sign out** removes them.
-- **No servers, analytics or tracking.** The app talks only to YouTube / Google, [LRCLIB](https://lrclib.net) (lyrics) and GitHub (to see whether a new version is out; can be turned off in Settings).
-- **Your listening history stays on your Mac** (at most 4 MB). Turn it off or erase it in Settings.
+- **No servers, analytics or tracking.** The app talks only to YouTube / Google, [LRCLIB](https://lrclib.net) (lyrics), 1001Tracklists (the video link is sent to search for a set list) and GitHub (update checks and downloads). You can turn off update checks in Settings.
+- **What you listen to isn't recorded on your Mac.** Recommendations are made from your YouTube Music history and likes each time.
 - **No keys or tokens in this repository.** Everything is read at runtime from your own session.
 
 <details>
@@ -168,7 +206,7 @@ Google sign-in ─▶ session cookies ─▶ URLSession
                                        │
 YouTube Music + YouTube data ◀── Tools/bridge in JavaScriptCore
                                        │
-Listening history ─▶ ListeningProfile ─▶ home page · radio cleanup · new releases
+YouTube Music history + likes ─▶ ListeningProfile ─▶ home page · new releases · notifications
                                        │
 Stream address ──▶ yt-dlp-ejs (solves YouTube's stream challenge)
                                        │

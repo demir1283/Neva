@@ -17,13 +17,13 @@ struct LibraryView: View {
 
     var body: some View {
         let engine = app.engine
-        let items = withPhotos(engine.library[list])
+        let items = withPhotos(engine.libraryItems(list))
         ScrollView {
             VStack(alignment: .leading, spacing: d.v(14, 20)) {
-                bar(count: items.count, paging: engine.libraryPaging.contains(list))
+                bar(count: items.count, paging: engine.libraryPaging(list))
 
                 Group {
-                    if engine.libraryLoading && items.isEmpty {
+                    if items.isEmpty && engine.libraryLoading {
                         PageSkeleton(layout: layout == .grid ? .cardGrid : .songList)
                     } else if items.isEmpty {
                         EmptyStateView(systemImage: "square.stack", title: M.t("Burada henüz bir şey yok", "Nothing here yet"))
@@ -41,15 +41,16 @@ struct LibraryView: View {
         }
         .animation(.soft, value: list)
         .animation(.soft, value: layout)
-        .task(id: "\(list.rawValue)|\(engine.library[list].count)|\(engine.sessionID)") { await loadPhotos() }
+        .task(id: "\(list.rawValue)|\(items.count)|\(engine.sessionID)") { await loadPhotos() }
         .navigationTitle(M.t("Kitaplık", "Library"))
         .pageChrome()
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button { Task { await app.engine.loadLibrary() } } label: {
+                Button { app.engine.accountTask.start { _ in await app.engine.loadLibrary() } } label: {
                     Image(systemName: "arrow.clockwise")
                 }
                 .help(M.t("Kitaplığı yenile", "Refresh library"))
+                .accessibilityLabel(M.t("Kitaplığı yenile", "Refresh library"))
             }
         }
     }
@@ -68,10 +69,11 @@ struct LibraryView: View {
     /// asks YouTube only once); until they come, the library's own pictures.
     private func loadPhotos() async {
         guard list == .artists else { return }
-        let ids = app.engine.library[.artists].compactMap(\.browseId).filter { $0.hasPrefix("UC") }
+        let ids = app.engine.libraryItems(.artists).compactMap(\.browseId).filter { $0.hasPrefix("UC") }
         guard ids.contains(where: { photos[$0] == nil }) else { return }
+        let account = app.engine.accountTask
         let found = await app.engine.channelPhotos(ids)
-        guard !Task.isCancelled, !found.isEmpty else { return }
+        guard account.isCurrent, !found.isEmpty else { return }
         withAnimation(.soft) { photos.merge(found) { _, new in new } }
     }
 
@@ -88,14 +90,14 @@ struct LibraryView: View {
                         ProgressView().controlSize(.mini)
                             .help(M.t("Kalanı yükleniyor", "Loading the rest"))
                     }
-                    Text(M.t("\(count) öğe", count == 1 ? "1 item" : "\(count) items"))
+                    Text(M.t("\(count) öğe", "\(M.count(count, "item", "items"))"))
                         .font(.system(size: 11.5).monospacedDigit())
                         .foregroundStyle(.secondary)
                         .contentTransition(.numericText())
                 }
                 .transition(.opacity)
             }
-            LibrarySortMenu(sort: app.engine.librarySorts[list] ?? .recent) { app.engine.sortLibrary(list, $0) }
+            LibrarySortMenu(sort: app.engine.librarySort(list)) { app.engine.sortLibrary(list, $0) }
             LibraryLayoutSwitch(layout: layout) { new in
                 layouts[list] = new
                 new.save(for: list)
@@ -135,8 +137,9 @@ private struct LibrarySortMenu: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .onHover { hover = $0 }
+        .onHover { if hover != $0 { hover = $0 } }
         .help(M.t("Sırala", "Sort"))
+        .accessibilityLabel(M.t("Sırala: \(sort.title)", "Sort: \(sort.title)"))
     }
 }
 
@@ -166,6 +169,8 @@ private struct LibraryLayoutSwitch: View {
         }
         .buttonStyle(PressScaleStyle())
         .help(help)
+        .accessibilityLabel(help)
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 }
 
@@ -179,7 +184,7 @@ private struct LibraryRows: View {
         let hidden = app.hiddenKeys
         let shown = hidden.isEmpty ? items : items.filter { !hidden.contains($0.recommendationKey) }
         LazyVStack(spacing: 0) {
-            ForEach(Array(shown.enumerated()), id: \.element.id) { i, item in
+            ForEach(IndexedMediaItems(shown), id: \.element.id) { i, item in
                 LibraryRow(item: item, striped: i % 2 == 0)
                     .transition(.opacity)
             }
@@ -201,6 +206,7 @@ private struct LibraryRow: View {
 
     var body: some View {
         let art = d.v(40, 48)
+        let hidden = app.engine.hiddenContent.hides(item)
         HStack(spacing: 12) {
             Artwork(url: item.thumbnail, cornerRadius: 5, circle: item.isArtist,
                     placeholder: item.isArtist ? "person.fill" : "music.note")
@@ -231,9 +237,12 @@ private struct LibraryRow: View {
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
+            .accessibilityLabel(M.t("Diğer seçenekler", "More options"))
             .frame(width: 22)
             .opacity(hover ? 1 : 0)
         }
+        .opacity(hidden && !hover ? HiddenFade.opacity : 1)
+        .animation(.soft, value: hidden)
         .padding(.horizontal, 10)
         .frame(height: d.v(54, 62))
         .background(

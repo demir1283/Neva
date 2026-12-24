@@ -21,6 +21,11 @@
   let counter = 0;
   // The app's own language, for the few messages written here (set by bootstrap).
   let uiTurkish = true;
+  let uiLang = 'tr';
+  let uiPhrases = {};
+  // A message of this script in the app's language; {0}, {1} are the values' places.
+  const say = (tr, en, ...values) => (uiTurkish ? tr : (uiPhrases[en] || en))
+    .replace(/\{(\d)\}/g, (m, i) => (values[i] == null ? m : String(values[i])));
   const nextId = (p) => `${p}${SALT}${++counter}`;
   const num = (x) => (Number.isFinite(x) ? x : 0);
 
@@ -62,6 +67,19 @@
       url = url.replace(/=w\d+-h\d+/, `=w${size}-h${size}`).replace(/=s\d+/, `=s${size}`);
     }
     return url;
+  }
+
+  // The kinds of parts an answer has ("messageRenderer" …), each once, at most `most`.
+  function partNames(root, most = 14) {
+    const names = new Set();
+    (function walk(n, d) {
+      if (!n || typeof n !== 'object' || d > 40 || names.size >= most) return;
+      for (const k in n) {
+        if (/Renderer$|ViewModel$/.test(k) && names.size < most) names.add(k);
+        walk(n[k], d + 1);
+      }
+    })(root, 0);
+    return [...names];
   }
 
   function bestThumb(obj, size = 544) {

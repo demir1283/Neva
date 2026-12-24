@@ -7,6 +7,7 @@ struct BrowsePageView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.density) private var d
     @ViewState var page: BrowsePage? = nil
+    @ViewState private var retry = 0
     @ViewState var error: String? = nil
 
     private var title: String {
@@ -34,10 +35,7 @@ struct BrowsePageView: View {
         return app.engine.sessionID > 0 ? app.keptPage(for: target) : nil
     }
 
-    /// Checks again on ⌘R and when the app comes back to the screen.
-    private var taskKey: String {
-        "\(app.engine.sessionID)|\(app.refreshToken)|\(AppActivity.shared.isVisible)"
-    }
+
 
     var body: some View {
         let current = shown
@@ -67,7 +65,7 @@ struct BrowsePageView: View {
                         EmptyStateView(systemImage: "music.note", title: M.t("Burada gösterilecek bir şey yok", "Nothing to show here"))
                     }
                 } else if let error {
-                    ErrorView(message: error) { Task { await load(force: true) } }
+                    ErrorView(message: error) { retry += 1 }
                 } else {
                     PageSkeleton(layout: skeleton)
                 }
@@ -76,19 +74,21 @@ struct BrowsePageView: View {
         }
         .navigationTitle(title)
         .pageChrome()
-        .task(id: taskKey) { await load() }
+        .pageLoad(PageCache.page(target), retry: retry, load: load)
     }
 
-    private func load(force: Bool = false) async {
+    private func load(force: Bool) async {
         // Loads once the account is ready (see YTMusic.sessionID), not twice.
         guard app.engine.sessionID > 0 else { return }
+        let account = app.engine.accountTask
+        guard account.isCurrent else { return }
         error = nil
         if page == nil, let kept = app.keptPage(for: target) { page = kept }
         // Kept and still current: nothing to fetch.
         if !force, page != nil, PageCache.shared.isFresh(PageCache.page(target)) { return }
         do {
-            let loaded = try await app.page(for: target, force: true)
-            guard !Task.isCancelled else { return }
+            let loaded = try await app.page(for: target, force: force)
+            guard account.isCurrent else { return }
             if let old = page {
                 // Refreshed behind the page: only rows that changed fade over.
                 if !old.sameContent(as: loaded) {
@@ -99,7 +99,7 @@ struct BrowsePageView: View {
             }
         } catch is CancellationError {
         } catch {
-            if page == nil { self.error = error.localizedDescription }
+            if account.isCurrent, page == nil { self.error = error.localizedDescription }
         }
     }
 }

@@ -7,6 +7,7 @@ import AppKit
 /// into a compact header and the lyrics flow underneath. "Sıra" → the queue opens
 /// below (under the lyrics if those are open too).
 struct SidePanel: View {
+    @ViewState private var background = PanelFieldCache()
     @Environment(AppModel.self) private var app
     @Environment(\.density) private var d
 
@@ -43,11 +44,17 @@ struct SidePanel: View {
         }
         // Same surface as the sidebar: the system sidebar material (it blends with what is
         // behind the window) with the moving background on top at the same strength.
-        .background(AmbientField(strength: MainWindow.paneStrength))
+        .background(AmbientField(strength: MainWindow.paneStrength, panel: background))
         .background(SidebarMaterial())
         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
             .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+        .frame(width: d.sidePanel)
+        .padding(.top, 4)
+        .padding(.trailing, d.gutter)
+        .padding(.bottom, d.gutter)
+        .background(AmbientField(strength: MainWindow.paneStrength, panel: background).ignoresSafeArea())
+        .onDisappear { background.clear() }
     }
 }
 
@@ -63,20 +70,18 @@ struct LyricsFlow: View {
         let e = app.engine
         let center = LyricsCenter.shared
         Group {
-            if center.videoId == videoId, center.hasSetlist, center.setlist.allSatisfy({ $0.t < 0 }) {
+            if center.videoId == videoId, center.hasSetlist, center.timing.marks.isEmpty {
                 // Only the order is known: the list as it is, nothing to follow or jump to.
-                SetlistLines(entries: center.setlist, current: -1, source: center.setlistSource,
+                SetlistLines(entries: center.setlist, anyTimed: false, current: -1, source: center.setlistSource,
                              link: center.setlistLink, fontSize: fontSize) { _ in }
                     .equatable()
             } else if center.videoId == videoId, center.hasSetlist {
                 let ticking = e.isPlaying && !e.isLoading && AppActivity.shared.isVisible
                 // Wakes when the next song of the set begins.
                 TimelineView(PlaybackSchedule(position: e.position, date: e.positionDate, running: ticking,
-                                              marks: center.setlist.filter { $0.t >= 0 }.map { $0.t - 0.25 })) { ctx in
-                    let pos = e.position(at: ctx.date) + 0.25
-                    // Songs without a time are passed over: the one before keeps the light.
-                    let current = (center.setlist.lastIndex { $0.t >= 0 && $0.t <= pos }) ?? -1
-                    SetlistLines(entries: center.setlist, current: current, source: center.setlistSource,
+                                              marks: center.timing.marks)) { ctx in
+                    let current = LyricsTiming.current(in: center.setlist, at: e.position(at: ctx.date))
+                    SetlistLines(entries: center.setlist, anyTimed: true, current: current, source: center.setlistSource,
                                  link: center.setlistLink, fontSize: fontSize) { t in e.seek(to: t) }
                         .equatable()
                 }
@@ -84,18 +89,18 @@ struct LyricsFlow: View {
                 let ticking = e.isPlaying && !e.isLoading && AppActivity.shared.isVisible
                 // Wakes exactly when the next line begins (every few seconds), not 4×/s.
                 TimelineView(PlaybackSchedule(position: e.position, date: e.positionDate, running: ticking,
-                                              marks: center.synced.map { $0.time - 0.25 })) { ctx in
-                    let pos = e.position(at: ctx.date) + 0.25
-                    let current = (center.synced.lastIndex { $0.time <= pos }) ?? -1
+                                              marks: center.timing.marks)) { ctx in
+                    let current = LyricsTiming.current(in: center.synced, at: e.position(at: ctx.date))
                     // Equatable: the list is rebuilt only when the sung line changes.
                     SyncedLyricsLines(lines: center.synced, current: current, fontSize: fontSize) { t in e.seek(to: t) }
                         .equatable()
                 }
             } else if center.videoId == videoId, !center.plain.isEmpty {
+                let lines = center.plain
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
-                        ForEach(Array(center.plain.enumerated()), id: \.offset) { _, line in
-                            Text(line)
+                        ForEach(lines.indices, id: \.self) { i in
+                            Text(lines[i])
                                 .font(.system(size: fontSize - 3, weight: .semibold))
                                 .foregroundStyle(.primary.opacity(0.85))
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -115,10 +120,9 @@ struct LyricsFlow: View {
     }
 }
 
-private struct SyncedLyricsLines: View, Equatable {
+struct SyncedLyricsLines: View, Equatable {
     nonisolated static func == (a: SyncedLyricsLines, b: SyncedLyricsLines) -> Bool {
-        a.current == b.current && a.fontSize == b.fontSize && a.lines.count == b.lines.count
-            && a.lines.first?.text == b.lines.first?.text && a.lines.last?.text == b.lines.last?.text
+        a.current == b.current && a.fontSize == b.fontSize && a.lines == b.lines
     }
 
     /// The line being sung sits near the top of the lyrics area (not in the middle).
@@ -131,9 +135,10 @@ private struct SyncedLyricsLines: View, Equatable {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: fontSize * 0.7) {
+                LazyVStack(alignment: .leading, spacing: fontSize * 0.7) {
                     Color.clear.frame(height: 10)
-                    ForEach(Array(lines.enumerated()), id: \.offset) { i, line in
+                    ForEach(lines.indices, id: \.self) { i in
+                        let line = lines[i]
                         Text(line.text)
                             .font(.system(size: fontSize, weight: .bold))
                             .foregroundStyle(.primary.opacity(i == current ? 1 : (i < current ? 0.3 : 0.42)))
@@ -141,6 +146,7 @@ private struct SyncedLyricsLines: View, Equatable {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
                             .onTapGesture { seek(line.time) }
+                            .accessibilityAddTraits(i == current ? [.isButton, .isSelected] : .isButton)
                             .id(i)
                     }
                     Color.clear.frame(height: 160)
@@ -154,9 +160,9 @@ private struct SyncedLyricsLines: View, Equatable {
                                        .init(color: .black, location: 0.86), .init(color: .clear, location: 1)],
                                startPoint: .top, endPoint: .bottom)
             }
-            .onAppear { proxy.scrollTo(max(current, 0), anchor: Self.anchor) }
+            .onAppear { proxy.scrollTo(LyricsTiming.scrollTarget(current), anchor: Self.anchor) }
             .onChange(of: current) { _, c in
-                withAnimation(.easeInOut(duration: 0.6)) { proxy.scrollTo(max(c, 0), anchor: Self.anchor) }
+                withAnimation(.easeInOut(duration: 0.6)) { proxy.scrollTo(LyricsTiming.scrollTarget(c), anchor: Self.anchor) }
             }
         }
     }
@@ -166,11 +172,13 @@ private struct SyncedLyricsLines: View, Equatable {
 /// top, the others dimmer; a click (on the time or the name) plays the set from there.
 private struct SetlistLines: View, Equatable {
     nonisolated static func == (a: SetlistLines, b: SetlistLines) -> Bool {
-        a.current == b.current && a.fontSize == b.fontSize && a.entries == b.entries && a.source == b.source
+        a.current == b.current && a.fontSize == b.fontSize && a.anyTimed == b.anyTimed
+            && a.entries == b.entries && a.source == b.source
             && a.link == b.link
     }
 
     let entries: [SetlistEntry]
+    let anyTimed: Bool
     let current: Int
     let source: String?
     var link: URL? = nil
@@ -185,11 +193,9 @@ private struct SetlistLines: View, Equatable {
 
     var body: some View {
         let size = (fontSize * 0.78).rounded()
-        // Times known for some songs at least: a song without one is shown with a dash.
-        let anyTimed = entries.contains { $0.t >= 0 }
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: size * 0.75) {
+                LazyVStack(alignment: .leading, spacing: size * 0.75) {
                     HStack(spacing: 6) {
                         Image(systemName: "list.bullet.rectangle")
                             .foregroundStyle(Color.brand)
@@ -198,11 +204,14 @@ private struct SetlistLines: View, Equatable {
                     }
                     .font(.system(size: 12, weight: .bold))
                     .padding(.top, 8)
-                    ForEach(Array(entries.enumerated()), id: \.offset) { i, e in
+                    .accessibilityAddTraits(.isHeader)
+                    ForEach(entries.indices, id: \.self) { i in
+                        let e = entries[i]
                         let timed = e.t >= 0
+                        let timestamp = timed ? Self.time(e.t) : (anyTimed ? "–" : String(format: "%02d", i + 1))
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
                             // Without a time: the song's place in the set.
-                            Text(timed ? Self.time(e.t) : (anyTimed ? "–" : String(format: "%02d", i + 1)))
+                            Text(timestamp)
                                 .font(.system(size: size * 0.9, weight: .bold).monospacedDigit())
                                 .foregroundStyle(i == current ? Color.brand : Color.secondary)
                                 .frame(minWidth: anyTimed ? size * 3.3 : size * 1.6, alignment: .leading)
@@ -215,7 +224,8 @@ private struct SetlistLines: View, Equatable {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
                         .onTapGesture { if timed { seek(e.t) } }
-                        .help(timed ? M.t("\(Self.time(e.t)) anına git", "Go to \(Self.time(e.t))") : "")
+                        .help(timed ? M.t("\(timestamp) anına git", "Go to \(timestamp)") : "")
+                        .accessibilityAddTraits(timed ? (i == current ? [.isButton, .isSelected] : .isButton) : (i == current ? .isSelected : []))
                         .id(i)
                     }
                     if let source {
@@ -249,9 +259,9 @@ private struct SetlistLines: View, Equatable {
                                        .init(color: .black, location: 0.86), .init(color: .clear, location: 1)],
                                startPoint: .top, endPoint: .bottom)
             }
-            .onAppear { proxy.scrollTo(max(current, 0), anchor: SyncedLyricsLines.anchor) }
+            .onAppear { proxy.scrollTo(LyricsTiming.scrollTarget(current), anchor: SyncedLyricsLines.anchor) }
             .onChange(of: current) { _, c in
-                withAnimation(.easeInOut(duration: 0.6)) { proxy.scrollTo(max(c, 0), anchor: SyncedLyricsLines.anchor) }
+                withAnimation(.easeInOut(duration: 0.6)) { proxy.scrollTo(LyricsTiming.scrollTarget(c), anchor: SyncedLyricsLines.anchor) }
             }
         }
     }
@@ -263,6 +273,7 @@ private struct PanelQueueSection: View {
             HStack {
                 Text(M.t("Sıradaki", "Up Next"))
                     .font(.system(size: 13, weight: .bold))
+                    .accessibilityAddTraits(.isHeader)
                 Spacer()
                 QueueClearButton()
             }
@@ -333,7 +344,7 @@ struct QueuePanel: View {
 
     var body: some View {
         let queue = app.engine.queue
-        let current = queue.firstIndex(where: { $0.selected })
+        let current = queue.first
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 2) {
                 if queue.isEmpty && app.engine.track != nil {
@@ -343,31 +354,29 @@ struct QueuePanel: View {
                 } else if queue.isEmpty {
                     EmptyStateView(systemImage: "list.bullet", title: M.t("Sıra boş", "The queue is empty"),
                                    message: M.t("Bir şey çalmaya başladığında sıradaki şarkılar burada görünür.", "Once something plays, the songs coming up appear here."))
-                } else if !showCurrent {
-                    ForEach(queue.dropFirst((current ?? -1) + 1), id: \.rowKey) { entry in
-                        QueueRow(entry: entry, current: false)
-                            .transition(Self.rowTransition)
-                    }
                 } else {
-                    if let c = current {
+                    if showCurrent, let current {
                         Text(M.t("Şu an çalıyor", "Now Playing"))
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.secondary)
+                            .accessibilityAddTraits(.isHeader)
                             .padding(.horizontal, 10)
                             .padding(.top, 10)
-                        QueueRow(entry: queue[c], current: true)
+                        QueueRow(entry: current, current: true)
+                        HStack {
+                            Text(M.t("Sıradaki", "Up Next"))
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .accessibilityAddTraits(.isHeader)
+                            Spacer()
+                            QueueClearButton()
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.top, 14)
                     }
-                    HStack {
-                        Text(M.t("Sıradaki", "Up Next"))
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        QueueClearButton()
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.top, 14)
-                    ForEach(queue.dropFirst((current ?? -1) + 1), id: \.rowKey) { entry in
-                        QueueRow(entry: entry, current: false)
+                    ForEach(queue.upcoming, id: \.key) { reference in
+                        QueueRow(entry: queue[reference.position], current: false)
+                            .equatable()
                             .transition(Self.rowTransition)
                     }
                 }
@@ -375,8 +384,8 @@ struct QueuePanel: View {
             .padding(8)
             // When a song starts (or one is taken out) the list changes as one soft movement:
             // the song leaving rises and fades, the ones below glide up into its place.
-            .animation(.smooth(duration: 0.5), value: queue.map(\.rowKey))
-            .animation(.smooth(duration: 0.5), value: current)
+            .animation(.smooth(duration: 0.5), value: queue.change)
+            .animation(.smooth(duration: 0.5), value: current?.index)
         }
     }
 
@@ -403,14 +412,23 @@ struct QueueClearButton: View {
                     .background(Capsule().fill(Color.primary.opacity(hover ? 0.1 : 0.05)))
             }
             .buttonStyle(.plain)
-            .onHover { hover = $0 }
+            .onHover { if hover != $0 { hover = $0 } }
             .help(M.t("Sırayı boşalt", "Clear the queue"))
+            .accessibilityLabel(M.t("Sırayı boşalt", "Clear the queue"))
             .transition(.opacity)
         }
     }
 }
 
-struct QueueRow: View {
+struct QueueRow: View, Equatable {
+    // Actions resolve the occurrence by key, so an index shift alone needs no redraw.
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        let a = lhs.entry, b = rhs.entry
+        return lhs.current == rhs.current && a.rowKey == b.rowKey
+            && a.title == b.title && a.subtitle == b.subtitle && a.duration == b.duration
+            && a.thumbnail == b.thumbnail && a.added == b.added && a.videoId == b.videoId
+    }
+
     let entry: QueueEntry
     let current: Bool
     @Environment(AppModel.self) private var app
@@ -447,6 +465,7 @@ struct QueueRow: View {
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(Color.brand.opacity(0.8))
                     .help(M.t("Sıraya sen ekledin", "Added by you"))
+                    .accessibilityLabel(M.t("Sıraya sen ekledin", "Added by you"))
             }
             Text(entry.duration)
                 .font(.system(size: 11).monospacedDigit())
@@ -456,13 +475,15 @@ struct QueueRow: View {
         .padding(.vertical, d.v(4, 5))
         .background(RoundedRectangle(cornerRadius: 8).fill(hover ? Color.primary.opacity(0.08) : .clear))
         .contentShape(Rectangle())
-        .onHover { hover = $0 }
-        .onTapGesture { if !current { app.engine.playQueue(index: entry.index) } }
+        .onHover { if hover != $0 { hover = $0 } }
+        .onTapGesture { if !current { app.engine.playQueue(rowKey: entry.rowKey) } }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(current ? .isSelected : .isButton)
         .contextMenu {
             if !current {
-                Button(M.t("Çal", "Play")) { app.engine.playQueue(index: entry.index) }
+                Button(M.t("Çal", "Play")) { app.engine.playQueue(rowKey: entry.rowKey) }
                 Button(M.t("Sıradan Kaldır", "Remove from Queue")) {
-                    withAnimation(.soft) { app.engine.removeFromQueue(index: entry.index) }
+                    withAnimation(.soft) { app.engine.removeFromQueue(rowKey: entry.rowKey) }
                 }
                 Button(M.t("Sırayı Boşalt", "Clear Queue")) { app.clearQueue() }
                 if entry.videoId != nil {

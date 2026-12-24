@@ -29,7 +29,7 @@ private struct OutputList: View {
                           selected: outputs.chosenUID == device.uid) { outputs.choose(device) }
             }
             if outputs.chosenUID != nil, outputs.activeUID == nil {
-                Text(M.t("\(outputs.chosenName ?? "Seçilen cihaz") bağlı değil; bağlanana kadar sistem çıkışı kullanılıyor.", "\(outputs.chosenName ?? "The chosen device") isn't connected; the system output is used until it is."))
+                Text(M.t("\(outputs.chosenName ?? "Seçilen cihaz") bağlı değil; bağlanana kadar sistem çıkışı kullanılıyor.", "\(outputs.chosenName ?? M.t("Seçilen cihaz", "The chosen device")) isn't connected; the system output is used until it is."))
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -53,6 +53,7 @@ private struct OutputList: View {
                 AirPlayButton()
                     .frame(width: 30, height: 30)
                     .help(M.t("AirPlay cihazı seç", "Choose an AirPlay device"))
+                    .accessibilityLabel(M.t("AirPlay cihazı seç", "Choose an AirPlay device"))
             }
             .padding(.horizontal, 8)
         }
@@ -107,7 +108,8 @@ struct OutputRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hover = $0 }
+        .onHover { if hover != $0 { hover = $0 } }
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 

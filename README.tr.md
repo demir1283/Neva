@@ -1,103 +1,139 @@
 <p align="center">
-  <img src="docs/icon.png" width="128" height="128" alt="Neva uygulama simgesi">
+  <img src="docs/screenshots/hero.webp" alt="Neva: ana sayfa, arkasında bir sanatçı sayfası ve Ruh Hali ve Türler">
 </p>
 
-<h1 align="center">Neva</h1>
+<h3 align="center">YouTube Music, Mac için yeniden tasarlandı.</h3>
 
 <p align="center">
-  <b>YouTube Music'in Mac'e özel, yerel uygulaması — kendi ana sayfası, kendi oynatıcısı ve kendi tasarımıyla.</b>
+  Kitaplığın ve bütün katalog, sıfırdan çizilmiş bir uygulamada:<br>
+  kendi görünümü, kendi ana sayfası, kendi oynatıcısı. Web sayfasından geriye hiçbir şey kalmadı.
 </p>
 
 <p align="center">
-  <img alt="Sürüm 3.6.0" src="https://img.shields.io/badge/s%C3%BCr%C3%BCm-3.6.0-ff2d55">
+  <img alt="Sürüm 4.0.0" src="https://img.shields.io/badge/s%C3%BCr%C3%BCm-4.0.0-ff2d55">
   <img alt="macOS 14+" src="https://img.shields.io/badge/macOS-14%2B-000000?logo=apple">
+  <img alt="10 dil" src="https://img.shields.io/badge/dil-10-8b3bd6">
   <img alt="Swift 5.9" src="https://img.shields.io/badge/Swift-5.9-F05138?logo=swift&logoColor=white">
   <img alt="MIT Lisansı" src="https://img.shields.io/badge/lisans-MIT-3c8dbc">
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <b>Türkçe</b>
+  <a href="https://github.com/demir1283/Neva/releases/latest/download/neva.dmg"><b>⬇︎ macOS için indir</b></a>
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/artist-page.png" alt="Sanatçı sayfası: sayfaya karışan banner, adının yanında sanatçının yuvarlak fotoğrafı, dinlenme sayılarıyla en çok dinlenen şarkılar, yanında şarkı sözleri ve sıra">
+  <a href="README.md">English</a> · <b>Türkçe</b> &nbsp;|&nbsp;
+  <a href="#kurulum">Kurulum</a> · <a href="#40-ile-gelenler">4.0 ile gelenler</a> · <a href="#gizlilik">Gizlilik</a> · <a href="CHANGELOG.md">Değişiklikler</a>
 </p>
-
-<p align="center">
-  <a href="#kurulum"><b>Kurulum</b></a> · <a href="#özellikler">Özellikler</a> · <a href="#gizlilik">Gizlilik</a> · <a href="CHANGELOG.md">Değişiklikler</a>
-</p>
-
-Neva, Mac için SwiftUI ile sıfırdan yazılmış bir YouTube Music istemcisi. Kendi hesabınla giriş yapar, kendi kitaplığını ve YouTube Music'in bütün kataloğunu dinlersin; ama karşına çıkan şey bir pencereye konmuş YouTube Music web sayfası değildir. Ana sayfada ne olacağına, bir radyonun sırada ne çalacağına, senin için neyin yeni olduğuna uygulama kendisi karar verir — bu Mac'te dinlediklerine göre — ve hepsini Apple'ın kendi ses oynatıcısıyla çalar.
 
 > **Resmî değildir.** YouTube veya Google ile bağlantısı yoktur. “YouTube” ve “YouTube Music”, Google LLC'nin ticari markalarıdır. Kendi YouTube Music hesabın gerekir; en iyi ses kalitesi için Premium gerekir.
 
-## Onu farklı kılan
+## Kendine ait bir görünüm
+
+Neva başka bir oynatıcıya benzemeye çalışmaz, pencereye konmuş bir web sayfası da değildir. Her sayfası onun için çizildi ve hepsi tek bir fikre dayanır: **renk müzikten gelir.** Uygulamanın kendisi sakin ve geri planda durur; arkada ince çizgiler ağır ağır akar. Sayfayı kapaklar ve sanatçılar aydınlatır.
+
+### Sanatçıya bir sahne
+
+<p align="center">
+  <img src="docs/screenshots/artist-page.webp" alt="Sanatçı sayfası: sayfaya karışan geniş fotoğraf, adının yanında sanatçının portresi, dinlenme sayılarıyla en çok dinlenen şarkılar, albümler, şarkı sözleri ve sıra">
+</p>
+
+Sanatçının geniş fotoğrafı, çerçevesiz ve keskin kenarsız, sayfanın içinde erir. Portresi adının yanında, en çok dinlenen şarkıları hemen altında durur; albümler, single'lar ve videolar pencerenin genişliğince satır satır devam eder.
+
+### Bir deste ruh hali
+
+<p align="center">
+  <img src="docs/screenshots/moods-genres.webp" alt="Ruh Hali ve Türler: her biri kendi renginde kartlar, renkleri karta yayılan eğik kapaklar">
+</p>
+
+Her ruh halinin ve türün kendi rengi var; üzerinde, yaşadığın yerde öne çıkan listelerin kapaklarını taşır. Kapağın ışığı karta yayılır, imleç üzerine gelince kapaklar elindeki kartlar gibi açılır.
+
+### Nefes alan listeler
+
+<p align="center">
+  <img src="docs/screenshots/playlist.webp" alt="Çalma listesi: üstte kapak, ad ve düğmeler; altta sanatçı, albüm, dinlenme ve süre sütunlarıyla ferah bir şarkı listesi">
+</p>
+
+Başlık, sanatçı, albüm, dinlenme ve süre; her biri kendi sütununda, çevresinde boşlukla. Altta çizgiler usulca akmayı sürdürür, oynatıcı da tek parça bir cam gibi hepsinin üzerinde durur.
+
+**Kendine göre ayarla:** on iki vurgu rengi, açık ve koyu mod, güçlendirip kısabileceğin ya da kapatabileceğin bir arka plan. macOS 26 ve sonrasında Neva, Liquid Glass ile gelir.
+
+## Yerinde duran bir arayüz
+
+Güzel bir uygulama sakin de olmalı. 4.0 bunun üzerine kuruldu.
+
+- **Baktığın şey yerinde kalır.** Vitrin bütün kartlarıyla açılır ve öyle kalır; birkaç saniye sonra başka içerikle değişmez.
+- **Hiçbir şey birden belirmez.** Sayfalar, satırlar ve paneller solarak gelip yerine oturur. Şarkılar da yumuşakça açılıp kısılır.
+- **Önce kaydırma.** Ağır işler elin durana kadar bekler. Kendi ölçümlerimizde ana sayfadaki geciken kareler yüzde 12'den yüzde 1–2'ye indi.
+- **Bozuk bir yanıt sayfayı bozmaz.** YouTube boş ya da yarım bir liste gönderirse Neva yeniden sorar, elindekini de silmez.
+- **Müzik yolunu bulur.** Bir şarkıya giden yollardan biri kapanırsa Neva geçmeden önce sıradakini dener.
+- **Tercihlerin güvende.** Gizlediklerin her hesap için ayrı saklanır; bozulan bir dosya seni dışarıda bırakmaz, kenara alınır.
+
+## Seni anlatan bir ana sayfa
+
+YouTube Music'in akışı değil. Neva onu YouTube Music geçmişinden, beğendiklerinden, takip ettiğin sanatçılardan, müzik kataloğundan ve normal YouTube'dan kendisi kurar.
+
+- **Senin için seçildi:** yirmi kartlık geniş bir vitrin; her kart sanatçısının fotoğrafında ve kendi ışığında.
+- **İstasyonlar:** sanatçıların kendi portreleriyle, her seferinde takip ettiklerinden yeniden seçilir.
+- **Senin için bildirimler:** takip ettiğin sanatçı ve kanallardan yeni şarkılar, albümler ve setler. Shorts yok.
+- Hızlı seçimler, mix'ler, sevdiklerine benzeyen sanatçılar, dinlediğin türlerde uzun setler ve hangi cihazda olursa olsun son çaldıkların.
+
+## Aradığın her şey
 
 <table>
 <tr>
-<td width="33%" valign="top">
-
-### Kendi algoritması
-
-Ana sayfa YouTube Music'in akışı değildir. Her açtığında Mac'inde yeniden kurulur: dinleme geçmişinden, takip ettiğin sanatçılardan, YouTube Music'in kataloğundan ve normal YouTube'dan. Sanatçı istasyonları, hızlı seçimler, en çok dinlediğin sanatçıların etrafında mix'ler, sevdiğin sanatçılara benzeyenler, dinlediğin türlerde uzun setler. Radyolar düzenlenir — önce resmî sürümler, her şarkı bir kez — yeni çıkanlar ve bildirimler yalnızca takip ettiğin sanatçı ve kanallardan gelir.
-
-</td>
-<td width="33%" valign="top">
-
-### Kendi tasarımı
-
-İlk satırından itibaren Mac için tasarlandı ve yazıldı: yavaşça akan bir ortam arka planı, sanatçıların kendi fotoğraflarıyla dikey istasyon kartları, kendiliğinden dönen bir öneri destesi, sanatçının portresiyle açılan sanatçı sayfaları, dinleme özetin ve şarkı sözleriyle sıra için bir yan panel. Hiçbir şey birden belirmez: görünümler solarak gelir, şarkılar yumuşakça açılıp kısılır. macOS 26'da Liquid Glass, açık ve koyu mod, seçilebilir vurgu renkleri.
-
-</td>
-<td width="33%" valign="top">
-
-### Kendi oynatıcısı
-
-İçinde tarayıcı da web oynatıcı da yok: YouTube'un gönderdiği akış, Apple'ın AVPlayer'ı ile olduğu gibi çalınır — Premium ile 256 kbps AAC. Şarkılar arasında eşit ses, şarkılar arası geçiş, uyku zamanlayıcı ve uygulamaya özel ses çıkışı (hoparlör, Bluetooth, USB, ekran ya da AirPlay). Arka planda çalarken yaklaşık %1,5 işlemci ve ~170 MB bellek.
-
-</td>
-</tr>
-</table>
-
-## Yakından
-
-<table>
-<tr>
-<td width="75%"><img src="docs/screenshots/home.png" alt="Ana sayfa"></td>
-<td width="25%"><img src="docs/screenshots/notifications.png" alt="Takip ettiğin sanatçılardan yeni müzik"></td>
-</tr>
-<tr>
-<td align="center"><sub>Kendine ait bir ana sayfa · senin için seçilenler, takip ettiğin sanatçılar ve değişen karşılama</sub></td>
-<td align="center"><sub>Takip ettiğin sanatçı ve kanallardan yeni müzik</sub></td>
-</tr>
-</table>
-
-## Özellikler
+<td width="50%" valign="top">
 
 **Dinleme**
-- Şarkılar arasında eşit ses; her şarkının ses yüksekliği YouTube'un ölçümüne göre ayarlanır.
-- Çalar çubuğundaki düğmeden 3–12 saniyelik şarkılar arası geçiş; sırasıyla çalınan bir albümde ya da DJ setinde yapılmaz.
-- Çalma, duraklatma ve şarkı değiştirme yumuşakça açılıp kısılır; kendiliğinden biten şarkı sıradakine olduğu gibi geçer.
-- Uyku zamanlayıcı: 15 dakikadan 1,5 saate kadar ya da şarkı bitince, sesi kısarak.
-- Yan panelde zamanlı şarkı sözleri ve sıra; yalnızca bu uygulama için ses çıkışı.
+- Premium ile 256 kbps'e kadar AAC, Apple'ın kendi ses oynatıcısıyla
+- Şarkıdan şarkıya eşit ses
+- 3–12 saniyelik şarkılar arası geçiş; albümün ya da DJ setinin içinde asla yapılmaz
+- Zamanlı şarkı sözleri ve uzun setler için set listesi: şarkıya tıkla, oraya geç
+- Uyku zamanlayıcı ve yalnızca Neva için ses çıkışı: hoparlör, Bluetooth, USB ya da AirPlay
 
-**Keşif**
-- Senin için kurulan bir ana sayfa: sanatçı istasyonları, hızlı seçimler, mix'ler, benzer sanatçılar ve uzun setler.
-- Takip ettiğin ve dinlediğin sanatçıların yeni çıkanları.
-- Takip ettiğin sanatçı ve kanallardan son müzikleri gösteren bir zil — single, albüm ve yüklemeler, Shorts olmadan.
-- Dinleme özetin: haftanın, ayın, yılın ya da tüm zamanların sanatçıları, kanalları ve şarkıları.
+</td>
+<td width="50%" valign="top">
+
+**Bulma**
+- YouTube Music'te **ve** normal YouTube'da arama; birinin yıllar önce yüklediği o eski konser için
+- Arama alanına yapıştırılan her YouTube ya da YouTube Music bağlantısı
+- Takip ettiğin ve dinlediğin sanatçıların yeni çıkanları
+- **Bana önerme:** bir sanatçıyı, albümü, listeyi ya da şarkıyı gizle; listelerde soluklaşır, sırada atlanır
+
+</td>
+</tr>
+<tr>
+<td valign="top">
 
 **Kitaplığın**
-- Çalma listeleri, albümler, sanatçılar, beğendiklerin ve geçmişin; çalma listesi oluşturma, düzenleme ve sıralama.
-- Yazarken öneriler sunan arama.
-- Beğenmediğin içerik tek yerde, istediğin an geri alınabilir.
+- Çalma listeleri, albümler, sanatçılar, podcast'ler, beğendiklerin ve geçmişin
+- Liste oluşturma, düzenleme ve sıralama
+- Sıradaki olarak çal, sıraya ekle ve sırayı istediğin gibi diz
+
+</td>
+<td valign="top">
 
 **Mac'te**
-- Medya tuşları, Denetim Merkezi, Dock menüsü ve klavye kısayolları.
-- Türkçe ya da İngilizce; Mac'inin diline ya da senin seçimine göre.
-- Uygulama içinden güncelleme ve müzik çalarken çıkmadan önce bir soru.
+- Medya tuşları, Denetim Merkezi, Dock menüsü, klavye kısayolları
+- 10 dil: Türkçe, İngilizce, Almanca, İspanyolca, Fransızca, İtalyanca, Portekizce (Brezilya), Rusça, Japonca, Korece
+- Uygulama içinden, imzalı güncellemeler
 
-## Yenilikler
+</td>
+</tr>
+</table>
+
+## 4.0 ile gelenler
+
+- **Yeni bir ana sayfa:** eksiksiz açılan ve yerinde duran bir vitrin, sanatçı portreli istasyonlar. Öneriler, hangi cihazda dinlemiş olursan ol, YouTube Music geçmişinden ve beğendiklerinden hazırlanır.
+- **Çok daha akıcı kaydırma** ve baştan sona daha sakin bir uygulama.
+- **Aramada normal YouTube:** kendi satırı, kendi süzgeci ve konserlerle setler için “20 dakikadan uzun”.
+- **YouTube Music'in çalmadığı videolar artık çalıyor**, hesabınla, normal YouTube üzerinden.
+- **Bana önerme:** sayfasından bütün bir sanatçı için, ya da herhangi bir albüm, liste, single veya şarkı için.
+- İki yerine **10 dil**.
+- **Ne dinlediğin artık Mac'ine kaydedilmiyor.** Dinleme Özetin de bu yüzden kalktı; eski kayıt, 4.0 ilk açıldığında silinir.
+
+<details>
+<summary><b>Önceki sürümler</b></summary>
 
 - **3.6 — İmzalı güncellemeler ve daha hızlı açılış:** bir güncelleme yalnızca disk görüntüsü projenin imzasını taşıyorsa kurulur; ana sayfa YouTube Music'in kendi ana sayfası gelir gelmez, Senin için seçildi ile birlikte görünür ve gerisi geldikçe dolar; çalan şarkıyı oynatma barından paylaş (bağlantıyı kopyala, X, WhatsApp, Telegram, Mesajlar, E-posta); şarkılar arası geçişin kendi paneli var; YouTube'dan daha az "çok fazla istek" hatası; büyük N ile Neva ve aynı anda tek Neva.
 - **3.5 — Neva:** uygulamanın yeni bir adı var; ayarlar, oturum ve geçmiş aynen kalır. Senin için seçildi, sanatçının kendi renklerinde bir vitrin; yanında sanatçı fotoğraflı, daha büyük istasyonlar. Çalar çubuğundaki çizgi akarak ilerler; YouTube'da set listesi yoksa 1001Tracklists'ten gelir; en iyi sonuç kartı kapağının renkleriyle parlar.
@@ -108,6 +144,8 @@ Ana sayfa YouTube Music'in akışı değildir. Her açtığında Mac'inde yenide
 - **3.1 — Bildirimler ve şarkılar arası geçiş:** takip ettiğin sanatçı ve kanalların yeni single, albüm ve yüklemelerini gösteren bir zil; çalar çubuğundan şarkılar arası geçiş; çalma ve duraklatma yumuşakça açılıp kısılır. 3.1.1, YouTube'un yeni oynatıcısıyla şarkıların çalmaya devam etmesini sağlar.
 - **3.0 — Eşit ses, uyku zamanlayıcı, dinleme özetin:** dinleme özetin, sanatçıların kendi fotoğraflarıyla yenilenen ana sayfa ve sanatçı sayfaları, açılabilen mix'ler ve geri alınabilen beğenilmeyen içerik.
 - **2.7 — Uygulama içinden güncelleme:** yeni sürüm kenar çubuğunda görünür; tek tıkla indirilip derlenir.
+
+</details>
 
 Tam liste [değişiklik günlüğünde](CHANGELOG.md).
 
@@ -156,8 +194,8 @@ Böyle derlenen kopya kendini aynı klasörden günceller: **Güncelle** orada `
 ## Gizlilik
 
 - **Parolan uygulamaya hiç ulaşmaz.** Google'ın kendi sayfasında giriş yaparsın; uygulama yalnızca oturum çerezlerini Mac'inde tutar. **Çıkış yap** onları siler.
-- **Sunucu, analiz veya izleme yok.** Uygulama yalnızca YouTube / Google, [LRCLIB](https://lrclib.net) (şarkı sözleri) ve GitHub (yeni sürüm var mı diye; Ayarlar'dan kapatılabilir) ile konuşur.
-- **Dinleme geçmişin Mac'inde kalır** (en fazla 4 MB). Ayarlar'dan kapatabilir veya silebilirsin.
+- **Sunucu, analiz veya izleme yok.** Uygulama yalnızca YouTube / Google, [LRCLIB](https://lrclib.net) (şarkı sözleri), 1001Tracklists (parça listesini aramak için video bağlantısı gönderilir) ve GitHub (güncelleme kontrolü ve indirme) ile iletişim kurar. Güncelleme kontrolü Ayarlar’dan kapatılabilir.
+- **Ne dinlediğin Mac'ine kaydedilmez.** Öneriler her seferinde YouTube Music geçmişinden ve beğendiklerinden hazırlanır.
 - **Bu depoda anahtar veya token yok.** Her şey çalışırken senin oturumundan okunur.
 
 <details>
@@ -168,7 +206,7 @@ Google girişi ─▶ oturum çerezleri ─▶ URLSession
                                        │
 YouTube Music + YouTube verisi ◀── JavaScriptCore'da Tools/bridge
                                        │
-Dinleme geçmişi ─▶ ListeningProfile ─▶ ana sayfa · radyo temizliği · yeni çıkanlar
+YouTube Music geçmişi + beğenilenler ─▶ ListeningProfile ─▶ ana sayfa · yeni çıkanlar · bildirimler
                                        │
 Akış adresi ──▶ yt-dlp-ejs (YouTube'un akış sınamasını çözer)
                                        │

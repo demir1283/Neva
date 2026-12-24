@@ -6,6 +6,7 @@ struct ArtistView: View {
     @Environment(\.density) private var d
 
     @ViewState var page: BrowsePage? = nil
+    @ViewState private var retry = 0
     @ViewState var error: String? = nil
     /// The artist's own square picture (their channel avatar on YouTube).
     @ViewState var photo: String? = nil
@@ -19,13 +20,11 @@ struct ArtistView: View {
         page ?? app.keptPage(for: target)
     }
 
-    /// Checks again on ⌘R and when the app comes back to the screen.
-    private var taskKey: String {
-        "\(app.engine.sessionID)|\(app.refreshToken)|\(AppActivity.shared.isVisible)"
-    }
+
 
     var body: some View {
         let current = shown
+        let disliked = app.engine.hiddenContent.isHidden(target.browseId)
         ScrollView {
             // Lazy: shelves far below the window are built (and their covers loaded) only
             // when scrolled to, instead of all at once.
@@ -62,25 +61,29 @@ struct ArtistView: View {
                         .padding(.horizontal, d.pad)
                     }
                 } else if let error {
-                    ErrorView(message: error) { Task { await load() } }
+                    ErrorView(message: error) { retry += 1 }
                 } else {
                     PageSkeleton(layout: .artist)
                 }
             }
             .padding(.bottom, 24)
         }
+        .environment(\.ownerHidden, disliked)
         .navigationTitle(name)
         .pageChrome()
-        .task(id: taskKey) { await load() }
+        .pageLoad(PageCache.page(target), retry: retry, load: load)
         // Releases from a distributor marked as not this artist's: tagged "Sahte".
-        .task(id: "\(target.browseId)|\(page?.sections.count ?? 0)") {
-            guard target.browseId.hasPrefix("UC"), let items = page?.sections.flatMap(\.items), !items.isEmpty else { return }
+        .task(id: "\(target.browseId)|\(page?.sections.count ?? 0)|\(AppActivity.shared.isVisible)") {
+            guard AppActivity.shared.isVisible, !Task.isCancelled, target.browseId.hasPrefix("UC"), let items = page?.sections.flatMap(\.items), !items.isEmpty else { return }
             await ReleaseCheck.shared.check(artistPage: items, artistId: target.browseId)
         }
-        .task(id: target.browseId) {
+        .task(id: "\(target.browseId)|\(app.engine.sessionID)|\(AppActivity.shared.isVisible)") {
             let id = target.browseId
-            guard id.hasPrefix("UC") else { return }
+            guard AppActivity.shared.isVisible, app.engine.sessionID > 0, !Task.isCancelled,
+                  photo == nil, id.hasPrefix("UC") else { return }
+            let account = app.engine.accountTask
             let found = await app.engine.channelPhotos([id])[id]
+            guard account.isCurrent else { return }
             withAnimation(.soft) { photo = found }
         }
     }
@@ -134,6 +137,7 @@ struct ArtistView: View {
                 HStack(alignment: .center, spacing: d.v(14, 18)) {
                     ArtistPhoto(url: photo, name: name)
                         .frame(width: photoSide, height: photoSide)
+                        .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(name)
                             .font(.system(size: d.heroTitle, weight: .heavy))
@@ -156,6 +160,9 @@ struct ArtistView: View {
                             app.engine.play(endpoint: radio)
                         }
                     }
+                    if target.browseId.hasPrefix("UC"), !name.isEmpty {
+                        DontRecommendButton(artist: asItem(h))
+                    }
                 }
                 .padding(.top, d.v(14, 18))
             }
@@ -175,6 +182,13 @@ struct ArtistView: View {
                                           bottomTrailingRadius: 0, topTrailingRadius: 20, style: .continuous))
     }
 
+    /// The artist as an item, for what keeps items (the disliked content).
+    private func asItem(_ h: PageHeader?) -> MediaItem {
+        MediaItem(uid: "artist-\(target.browseId)", kind: .artist, title: name, subtitle: h?.subscribers ?? "",
+                  thumbnail: photo, videoId: nil, browseId: target.browseId, params: nil, playlistId: nil, artists: [],
+                  album: nil, duration: nil, explicit: false, play: nil, wide: false, color: nil)
+    }
+
     private func playShuffle(_ h: PageHeader?) {
         if let ep = h?.shuffle ?? h?.play {
             app.engine.play(endpoint: ep)
@@ -183,14 +197,16 @@ struct ArtistView: View {
         }
     }
 
-    private func load() async {
+    private func load(force: Bool) async {
+        let account = app.engine.accountTask
+        guard account.isCurrent else { return }
         error = nil
         if page == nil, let kept = app.keptPage(for: target) { page = kept }
         // Kept and still current: nothing to fetch.
-        if page != nil, PageCache.shared.isFresh(PageCache.page(target)) { return }
+        if !force, page != nil, PageCache.shared.isFresh(PageCache.page(target)) { return }
         do {
-            let loaded = try await app.page(for: target, force: true)
-            guard !Task.isCancelled else { return }
+            let loaded = try await app.page(for: target, force: force)
+            guard account.isCurrent else { return }
             if let old = page {
                 // Refreshed behind the page: only rows that changed fade over.
                 if !old.sameContent(as: loaded) {
@@ -201,7 +217,7 @@ struct ArtistView: View {
             }
         } catch is CancellationError {
         } catch {
-            if page == nil { self.error = error.localizedDescription }
+            if account.isCurrent, page == nil { self.error = error.localizedDescription }
         }
     }
 }
@@ -229,6 +245,40 @@ private struct ArtistPhoto: View {
             .overlay(Circle().strokeBorder(.white.opacity(0.22), lineWidth: 1.5))
             .shadow(color: .black.opacity(0.25), radius: 14, y: 6)
         }
+    }
+}
+
+/// "Bana önerme" for a whole artist, an icon alone, last among the page's buttons: they are
+/// no longer recommended, everything they are in shows faded, and lists pass over it. A second click
+/// takes it back. Kept on this Mac (YouTube has no such rating); a subscription stays.
+private struct DontRecommendButton: View {
+    let artist: MediaItem
+    @Environment(AppModel.self) private var app
+    @ViewState var hover = false
+
+    var body: some View {
+        let on = app.engine.hiddenContent.isHidden(artist.recommendationKey)
+        let help = on ? M.t("Geri al: yeniden önerilsin ve çalınsın", "Bring back: recommend and play them again")
+            : M.t("Bana önerme: yer aldığı her şey soluk görünür ve çalarken atlanır",
+                  "Don't recommend: everything they are in shows faded and is skipped")
+        Button {
+            if on { app.unhide(artist) } else { app.hide(artist) }
+        } label: {
+            // A quiet circle as high as the buttons beside it; filled while it is on.
+            Image(systemName: "nosign")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(on ? Color.white : Color.brand)
+                .frame(width: 30, height: 30)
+                .background(Circle().fill(on ? Color.brand.opacity(hover ? 0.85 : 1) : Color.primary.opacity(hover ? 0.12 : 0.07)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(PressScaleStyle())
+        .onHover { if hover != $0 { hover = $0 } }
+        .help(help)
+        .accessibilityLabel(M.t("Bana önerme", "Don't recommend"))
+        .accessibilityHint(help)
+        .accessibilityAddTraits(on ? .isSelected : [])
+        .animation(.soft, value: on)
     }
 }
 
@@ -276,8 +326,10 @@ private struct SubscribeButton: View {
         }
         .buttonStyle(PressScaleStyle())
         .disabled(busy)
-        .onHover { hover = $0 }
+        .onHover { if hover != $0 { hover = $0 } }
         .help(failure ?? (on ? M.t("Abonelikten çık", "Unsubscribe") : M.t("\(name) kanalına abone ol", "Subscribe to \(name)")))
+        .accessibilityAddTraits(on ? .isSelected : [])
+        .accessibilityHint(on ? M.t("Abonelikten çık", "Unsubscribe") : M.t("\(name) kanalına abone ol", "Subscribe to \(name)"))
         .animation(.easeInOut(duration: 0.2), value: on)
         .confirmationDialog(M.t("\(name) aboneliğinden çıkılsın mı?", "Unsubscribe from \(name)?"), isPresented: $confirm) {
             Button(M.t("Abonelikten Çık", "Unsubscribe"), role: .destructive) { set(false) }
@@ -291,11 +343,13 @@ private struct SubscribeButton: View {
         withAnimation(.easeInOut(duration: 0.2)) { subscribed = value }
         busy = true
         failure = nil
-        Task {
+        app.engine.accountTask.start { account in
             do {
                 try await app.engine.setSubscribed(value, channelId: id,
                                                    params: value ? header.subscribeParams : header.unsubscribeParams)
+                guard account.isCurrent else { return }
             } catch {
+                guard account.isCurrent else { return }
                 withAnimation(.easeInOut(duration: 0.2)) { subscribed = before }
                 failure = M.t("İşlem yapılamadı: \(error.localizedDescription)", "That didn't work: \(error.localizedDescription)")
             }

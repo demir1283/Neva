@@ -1,24 +1,17 @@
 import Foundation
 import Observation
 
-/// One of the data script's commands, called by name (YTMusic.call: after start-up, with
-/// errors logged). The engine's parts that need the script reach it through this.
-@MainActor
-protocol CommandSource: AnyObject {
-    func call<T: Decodable>(_ name: String, _ args: [String: Any], as type: T.Type) async throws -> T
-}
-
 /// How a play ended: by itself, skipped, or stopped (the app quit).
-enum ListenEnd: String {
+enum ListenEnd {
     case done, skip, stop
 }
 
 /// One play as it goes: how much of it was really heard, and the stretches still to be
 /// reported to YouTube. A plain value; `ListenTracker` keeps the current one.
 struct ListenProgress {
+    let playID = UUID()
     let videoId: String
     let entry: QueueEntry
-    let radio: Bool
     var heard: Double = 0
     var lastPos: Double
     var segmentStart: Double
@@ -27,10 +20,9 @@ struct ListenProgress {
     var requested = false
     var lastFlush = Date()
 
-    init(videoId: String, entry: QueueEntry, radio: Bool, startAt: Double) {
+    init(videoId: String, entry: QueueEntry, startAt: Double) {
         self.videoId = videoId
         self.entry = entry
-        self.radio = radio
         lastPos = startAt
         segmentStart = startAt
     }
@@ -84,8 +76,8 @@ struct ListenProgress {
 }
 
 /// The listening of the songs played: the account's history on YouTube (opened once a
-/// song has been heard for 10 seconds, then the stretches heard each minute) and the app's
-/// own listening history (ListeningLog), one line per play.
+/// song has been heard for 10 seconds, then the stretches heard each minute). Nothing of it
+/// is kept on this Mac.
 ///
 /// Observed on its own: `listenCount` (YTMusic forwards it) rebuilds the home page every
 /// few songs heard.
@@ -94,13 +86,25 @@ final class ListenTracker {
     /// Songs heard properly since launch (half a minute, or to the end).
     private(set) var listenCount = 0
 
-    @ObservationIgnored weak var source: (any CommandSource)?
+    @ObservationIgnored private let source: any CommandSource
     @ObservationIgnored private var listen: ListenProgress?
+    @ObservationIgnored private var accountEpoch = 0
+
+    init(source: any CommandSource) {
+        self.source = source
+    }
+
+    func resetAccount(track: TrackInfo?) {
+        accountEpoch += 1
+        listen?.session = nil
+        end(.stop, track: track)
+        listenCount = 0
+    }
 
     /// A play starts (a song without a video id isn't tracked).
-    func begin(_ e: QueueEntry, startAt: Double, radio: Bool) {
+    func begin(_ e: QueueEntry, startAt: Double) {
         guard let vid = e.videoId else { listen = nil; return }
-        listen = ListenProgress(videoId: vid, entry: e, radio: radio, startAt: startAt)
+        listen = ListenProgress(videoId: vid, entry: e, startAt: startAt)
     }
 
     /// Called with each position update of the song `playing`: counts what was heard,
@@ -111,9 +115,11 @@ final class ListenTracker {
         if l.wantsReport, loggedIn {
             l.requested = true
             let vid = l.videoId
+            let playID = l.playID
             Task {
-                let ticket = try? await source?.call("trackStart", ["videoId": vid], as: ListenTicket.self)
-                if listen?.videoId == vid { listen?.session = ticket?.session }
+                guard listen?.playID == playID else { return }
+                let ticket = try? await source.call("trackStart", ["videoId": vid], as: ListenTicket.self)
+                if listen?.playID == playID { listen?.session = ticket?.session }
             }
         }
         if l.reportDue(), let stretch = l.flush(to: t) { report(stretch) }
@@ -127,8 +133,8 @@ final class ListenTracker {
         listen = l
     }
 
-    /// The play is over: last report to YouTube, one line in the listening history.
-    /// `track`: the song playing, when it is still this one (for its title and length).
+    /// The play is over: last report to YouTube. `track`: the song playing, when it is still
+    /// this one (for its length).
     func end(_ how: ListenEnd, track: TrackInfo?) {
         guard var l = listen else { return }
         listen = nil
@@ -136,16 +142,8 @@ final class ListenTracker {
         let length = info?.duration ?? l.entry.seconds
         let finished = l.finished(how, length: length)
         if let stretch = l.flush(to: finished && length > 0 ? length : l.lastPos) { report(stretch) }
-        // A song skipped before a second of it played wasn't a judgement on it.
+        // Skipped before a second of it played: not a play.
         guard l.heard >= 1 else { return }
-        let artists = l.entry.artists ?? []
-        let names = artists.isEmpty ? [l.entry.subtitle.components(separatedBy: " • ").first ?? ""] : artists.map(\.name)
-        ListeningLog.shared.record(ListeningLog.Play(
-            t: Int(Date().timeIntervalSince1970), v: l.videoId, ti: info?.title ?? l.entry.title,
-            ar: names, ai: artists.map(\.id), ty: l.entry.videoType, len: Int(length.rounded()),
-            heard: Int(l.heard.rounded()), at: Int(l.lastPos.rounded()),
-            end: finished ? "done" : how.rawValue, src: l.radio ? "radio" : "list",
-            th: l.entry.art ?? l.entry.thumbnail))
         // Heard properly (half a minute, or to the end): counts towards rebuilding the home
         // page; the history page changes either way.
         if finished || l.heard >= 30 { listenCount += 1 }
@@ -153,6 +151,10 @@ final class ListenTracker {
     }
 
     private func report(_ s: ListenProgress.Stretch) {
-        Task { _ = try? await source?.call("trackWatch", ["session": s.session, "st": s.st, "et": s.et], as: Ignored.self) }
+        let epoch = accountEpoch
+        Task {
+            guard epoch == accountEpoch else { return }
+            _ = try? await source.call("trackWatch", ["session": s.session, "st": s.st, "et": s.et], as: Ignored.self)
+        }
     }
 }

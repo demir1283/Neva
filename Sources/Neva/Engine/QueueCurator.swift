@@ -32,6 +32,7 @@ enum QueueCurator {
               alt.videoType == song, alt.videoId != nil else { return e }
         var s = alt
         s.index = e.index
+        s.rowKey = e.rowKey
         s.selected = e.selected
         if s.like == nil { s.like = e.like }
         var video = e
@@ -40,16 +41,38 @@ enum QueueCurator {
         return s
     }
 
+    /// A prefix of the played rows. Sets match by video ID alone. For other
+    /// recordings, any shared artist under the same normalized title suffices.
+    struct History {
+        private(set) var count = 0
+        private(set) var ids = Set<String>()
+        private var artistsBySong: [String: Set<String>] = [:]
+
+        mutating func add(_ row: QueueEntry) {
+            count += 1
+            if let id = row.videoId { ids.insert(id) }
+            guard !isSet(row) else { return }
+            let key = Ident(row)
+            guard !key.song.isEmpty, !key.artists.isEmpty else { return }
+            artistsBySong[key.song, default: []].formUnion(key.artists)
+        }
+
+        func matches(_ key: Ident) -> Bool {
+            !key.isSet && artistsBySong[key.song]?.isDisjoint(with: key.artists) == false
+        }
+    }
+
     /// Arranges `pending` (the rows still to come). `fixed` are the rows already played and
-    /// the one playing: nothing in `pending` repeats them.
-    static func arrange(pending: [QueueEntry], fixed: [QueueEntry]) -> [QueueEntry] {
+    /// the one playing, excluding the prefix already covered by history.
+    static func arrange(pending: [QueueEntry], fixed: [QueueEntry],
+                        history: History = History()) -> [QueueEntry] {
         let before = fixed.map(Ident.init)
         var ids = Set(fixed.compactMap(\.videoId))
         var out: [QueueEntry] = []
         var outIdents: [Ident] = []
         for raw in pending {
             let e = preferSong(raw)
-            guard let vid = e.videoId, !ids.contains(vid) else { continue }
+            guard let vid = e.videoId, !history.ids.contains(vid), !ids.contains(vid) else { continue }
             let ident = Ident(e)
             if let j = outIdents.firstIndex(where: { $0.sameSong(as: ident) }) {
                 // Already coming up: keep the better version, where the first one stood.
@@ -60,7 +83,7 @@ enum QueueCurator {
                 }
                 continue
             }
-            if before.contains(where: { $0.sameSong(as: ident) }) { continue }
+            if history.matches(ident) || before.contains(where: { $0.sameSong(as: ident) }) { continue }
             ids.insert(vid)
             out.append(e)
             outIdents.append(ident)
@@ -107,13 +130,16 @@ enum QueueCurator {
         "4k", "mv", "clip", "klip", "resmi", "sözleri", "sozleri", "feat", "ft", "with",
     ]
 
+    private static let brackets = try? NSRegularExpression(pattern: #"\s*[\(\[]([^\)\]]*)[\)\]]"#)
+    private static let features = try? NSRegularExpression(pattern: #"\s+(feat\.?|ft\.?)\s+.*$"#, options: .caseInsensitive)
+
     /// Drops bracketed decorations and "feat." credits; keeps what tells versions apart
     /// (remix, live, edit, extended…).
     static func stripDecorations(_ title: String) -> String {
         var t = title
             .replacingOccurrences(of: " – ", with: " - ")
             .replacingOccurrences(of: " — ", with: " - ")
-        if let re = try? NSRegularExpression(pattern: #"\s*[\(\[]([^\)\]]*)[\)\]]"#) {
+        if let re = brackets {
             let ns = t as NSString
             var keep = ""
             var last = 0
@@ -129,7 +155,7 @@ enum QueueCurator {
             t = keep
         }
         // "Song ft. X" / "Song feat. X" without brackets.
-        if let re = try? NSRegularExpression(pattern: #"\s+(feat\.?|ft\.?)\s+.*$"#, options: .caseInsensitive) {
+        if let re = features {
             t = re.stringByReplacingMatches(in: t, range: NSRange(location: 0, length: (t as NSString).length), withTemplate: "")
         }
         return t.trimmingCharacters(in: .whitespaces)

@@ -1,9 +1,44 @@
 # Changelog
 
-## Unreleased
+## 4.0.0 — 2026-12-25
 
+![Neva 4.0](https://raw.githubusercontent.com/demir1283/Neva/v4.0.0/docs/screenshots/hero.webp)
+
+A design that lets the music bring the colour, and an interface that holds still. Neva 4.0 has a new home page, much smoother scrolling, regular YouTube in search, ten languages, and no record of your listening on your Mac.
+
+### New
+
+- **Regular YouTube in search.** Old concerts and recordings people uploaded themselves are mostly not on YouTube Music. Search results now end with a “From YouTube” row, and a YouTube filter lists only those, going on as you scroll, with “Over 20 minutes” for concerts and sets. These are YouTube's results as they are, so not everything in them is music.
+- **Videos YouTube Music refuses now play.** Such a video used to flash in the player bar and give way to the next song. It is now asked for from regular YouTube, with your account.
+- **Don't recommend, for anything.** An artist can be marked from their own page; albums, playlists, singles and songs from their menu. What you marked fades in lists and search results, leaves the recommendations, and is skipped by the queue; click it and it still plays. Settings → Disliked content has them sorted by kind, with a search field, ready to bring back.
+- **Ten languages.** German, Spanish, French, Italian, Portuguese (Brazil), Russian, Japanese and Korean join English and Turkish. Neva follows your Mac's language, or the one you choose in Settings. Corrections from native speakers are welcome.
+
+### Design
+
+- **Picked for you, on the artist's photo.** Every card has the same calm layout, with the artist's own wide photo; when their channel has none, it is looked up by name. Thin marks inside the card show where you are among the twenty.
+- **Stations drawn from the artists you follow**, with their portraits, in a new selection each time.
+- **Album and playlist pages without the colour wash:** the cover stands on the page's own ground.
+- Videos show their length on their cards.
+
+### Calmer and steadier
+
+- **Much smoother scrolling.** Covers are prepared ahead, pages are put together while nothing moves, and the data engine no longer holds up drawing. In our measurements of the home page, late frames fell from about 12 in 100 to 1 or 2. Scrolling right after opening the app, while the page still fills, can still catch now and then.
+- **The showcase no longer changes under your eyes.** It opens with its full set and keeps it for that visit.
+- **The home page loads with fewer requests**, and asks only for the pictures it shows, so YouTube answers “too many requests” less often.
+- **A library that comes whole.** When YouTube answers with an empty or cut-off list, it is asked again, and what you already had isn't thrown away. The index of your liked songs works the same way.
+- **Better recovery.** When a stream is refused or the network drops, Neva tries the other routes or keeps your place, and stops after three failures in a row instead of running through the queue.
+- **Accounts kept apart.** What you hid, your last song and the bell belong to the account they came from, and a late answer for one account can't land in another. Records from earlier versions without an owner are offered to you once.
+- **Set lists of the right set.** For a video 1001Tracklists doesn't know, its search could return another set's list, which was shown as if it were this one's. A list is now used only when its page has this very video.
 - **Set lists with times again from 1001Tracklists.** The site changed how its pages tie each song to the minute it starts, and its lists came without times; they are read again, and a click on a song jumps there. A list with times now always comes first: when 1001Tracklists' list has no times, more of the video's comments are read for one that has, before any list without times is shown.
-- **Tighter security.** The app talks only to YouTube, Google, 1001Tracklists and GitHub, over HTTPS, and your account's signature goes to YouTube alone; 1001Tracklists' cookies are no longer kept with your account's (those kept before are removed once). Updates are downloaded only from GitHub, in a session and folder of their own, and the new app's code signature is checked in full before it replaces this one. The sign-in window opens web pages only. The diagnostic log next to the app, your listening history and the saved stream solver can be read by your user account only, and the saved solver is checked before it runs again (a damaged one is downloaded afresh).
+
+### Privacy and security
+
+- **What you listen to is no longer recorded on your Mac.** Recommendations come from your YouTube Music history and likes instead. **Your Listening, the summary made from that record, has been removed**, along with “Jump back in”. The old record is deleted the first time 4.0 opens, and this can't be undone. Your YouTube history isn't touched.
+- **Tighter security.** The app talks only to YouTube, Google, LRCLIB, 1001Tracklists and GitHub, over HTTPS, and your account's signature goes to YouTube alone; 1001Tracklists' cookies are no longer kept with your account's (those kept before are removed once). Updates are downloaded only from GitHub, in a session and folder of their own, and the new app's code signature is checked in full before it replaces this one. The sign-in window opens web pages only. The diagnostic log next to the app and the saved stream solver can be read by your user account only, and the saved solver is checked before it runs again (a damaged one is downloaded afresh).
+
+### For contributors
+
+- The engine is split into parts with one job each (session, catalogue, library, ratings, queue, streams, playback recovery), and most of them have tests of their own. Every text of the app is checked for its translations.
 
 ## 3.6.0 — 2026-12-10
 

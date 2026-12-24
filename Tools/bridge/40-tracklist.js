@@ -53,7 +53,7 @@
       list.push(e);
     }
     if (list.length < 3 || list[0].t > 15 * 60) return [];
-    return list.map((e, i) => ({ t: e.t, title: e.title || `${uiTurkish ? 'Parça' : 'Track'} ${i + 1}` }));
+    return list.map((e, i) => ({ t: e.t, title: e.title || say('Parça {0}', 'Track {0}', i + 1) }));
   }
 
   // "Provided to YouTube by <distributor>": the first line of an auto-generated song's
@@ -163,6 +163,9 @@
       page = res.body;
       why.push(`1001TL sayfa ${res.status}, ${Math.round(page.length / 1024)} KB`);
     }
+    // For a video it doesn't know, the site's search still answers with some list. The set's
+    // own page has the video in it (its player's address): without that, it's another set.
+    if (!page.includes(videoId)) { why.push('1001TL: bulunan liste bu videonun değil'); return null; }
     if (!href) {
       href = (page.match(/<link\s+rel="canonical"\s+href="https?:\/\/www\.1001tracklists\.com(\/tracklist\/[^"]+)"/) || [])[1] || null;
     }

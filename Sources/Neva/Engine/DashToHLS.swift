@@ -14,7 +14,7 @@ import os
 ///
 /// A playlist lives only in memory (about 130 KB for an hour-long set, a few KB for a
 /// song), and only the last few are kept: the current and the next song's.
-final class DashToHLS: NSObject, AVAssetResourceLoaderDelegate {
+final class DashToHLS: NSObject, AVAssetResourceLoaderDelegate, Sendable {
     static let shared = DashToHLS()
     static let scheme = "ytmhls"
     /// Queue the asset's resource loader calls back on.
@@ -29,6 +29,7 @@ final class DashToHLS: NSObject, AVAssetResourceLoaderDelegate {
     /// The playlists kept, newest last. Written after a song's index is read, read by the
     /// resource loader on its own queue: behind one lock.
     private struct Kept {
+        let epoch = UUID()
         var playlists: [String: Data] = [:]
         var order: [String] = []
     }
@@ -42,6 +43,7 @@ final class DashToHLS: NSObject, AVAssetResourceLoaderDelegate {
     /// playlist for it; nil when there is no index or it can't be read, and the file is
     /// then played as it is.
     func playlist(for stream: ResolvedStream, key: String) async -> URL? {
+        let epoch = kept.withLock { $0.epoch }
         guard let header = stream.initRange, let index = stream.indexRange else { return nil }
         // Written into the playlist as it is: only YouTube's own stream servers, and nothing
         // that could break a line of it.
@@ -79,7 +81,7 @@ final class DashToHLS: NSObject, AVAssetResourceLoaderDelegate {
         }
         let parts = Self.joined(pieces)
         let text = Self.playlistText(url: stream.url, header: header, parts: parts)
-        store(Data(text.utf8), for: key)
+        store(Data(text.utf8), for: key, epoch: epoch)
         EngineLog.write("HLS \(key): \(pieces.count) parça → \(parts.count) bölüm, liste \(text.utf8.count / 1024) KB")
         return URL(string: "\(Self.scheme)://p/\(key).m3u8")
     }
@@ -175,8 +177,11 @@ final class DashToHLS: NSObject, AVAssetResourceLoaderDelegate {
 
     // MARK: Store
 
-    private func store(_ data: Data, for key: String) {
+    func clear() { kept.withLock { $0 = Kept() } }
+
+    private func store(_ data: Data, for key: String, epoch: UUID) {
         kept.withLock { k in
+            guard k.epoch == epoch else { return }
             k.playlists[key] = data
             k.order.removeAll { $0 == key }
             k.order.append(key)

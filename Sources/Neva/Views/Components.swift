@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Observation
 
 // MARK: - Buttons
 
@@ -32,7 +33,7 @@ struct CapsuleButton: View {
                 .contentShape(Capsule())
         }
         .buttonStyle(PressScaleStyle())
-        .onHover { hover = $0 }
+        .onHover { if hover != $0 { hover = $0 } }
     }
 }
 
@@ -55,8 +56,9 @@ struct PlayCircle: View {
                 .shadow(color: .black.opacity(0.3), radius: 6, y: 3)
         }
         .buttonStyle(PressScaleStyle())
-        .onHover { hover = $0 }
+        .onHover { if hover != $0 { hover = $0 } }
         .animation(.easeOut(duration: 0.12), value: hover)
+        .accessibilityLabel(playing ? M.t("Duraklat", "Pause") : M.t("Çal", "Play"))
     }
 }
 
@@ -85,8 +87,10 @@ struct ToolbarIconButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(PressScaleStyle())
-        .onHover { hover = $0 }
+        .onHover { if hover != $0 { hover = $0 } }
         .help(help)
+        .accessibilityLabel(help.isEmpty ? system : help)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 }
 
@@ -119,6 +123,7 @@ struct HoverLink: View {
             }
             .buttonStyle(.plain)
             .onHover { h in
+                guard hover != h else { return }
                 hover = h
                 if h { NSCursor.pointingHand.push() } else { NSCursor.pop() }
             }
@@ -136,14 +141,19 @@ struct ArtistByline: View {
     let fallback: String
     var font: Font = .system(size: 13)
     var color: Color = .secondary
+    /// Cards pass whether the pointer is over them: the names are links only then, so a page
+    /// of cards doesn't watch the pointer for each name. (Always links with VoiceOver.)
+    var links = true
     @Environment(AppModel.self) private var app
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
 
     var body: some View {
-        if artists.isEmpty {
-            Text(fallback)
+        if artists.isEmpty || !(links || voiceOver) {
+            Text(artists.isEmpty ? fallback : artists.map(\.name).joined(separator: ", "))
                 .font(font)
                 .foregroundStyle(color)
                 .lineLimit(1)
+                .transition(.identity)
         } else {
             HStack(spacing: 0) {
                 ForEach(Array(artists.enumerated()), id: \.offset) { i, a in
@@ -154,6 +164,7 @@ struct ArtistByline: View {
                 }
             }
             .lineLimit(1)
+            .transition(.identity)
         }
     }
 }
@@ -247,11 +258,18 @@ private struct EqualizerBars: NSViewRepresentable {
 
     func makeNSView(context: Context) -> EqualizerBarsView { EqualizerBarsView() }
     func updateNSView(_ v: EqualizerBarsView, context: Context) { v.update(color: color, moving: moving) }
+    static func dismantleNSView(_ v: EqualizerBarsView, coordinator: ()) { v.tearDown() }
 }
 
 final class EqualizerBarsView: NSView {
     private var bars: [CALayer] = []
-    private var isMoving = false
+    private var barColor: NSColor?
+    private var appliedColor: CGColor?
+    private var requestedMoving = false
+    private(set) var isEffectivelyVisible = false
+    private(set) var isMoving = false
+    private(set) var observedClipCount = 0
+    private var hasObservers = false
     private static let rest: CGFloat = 4.0 / 13.0
     private static let durations: [Double] = [0.42, 0.57, 0.36, 0.5]
     private static let lows: [CGFloat] = [0.25, 0.35, 0.2, 0.3]
@@ -271,6 +289,10 @@ final class EqualizerBarsView: NSView {
 
     required init?(coder: NSCoder) { nil }
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func layout() {
@@ -285,20 +307,95 @@ final class EqualizerBarsView: NSView {
             x += w + gap
         }
         CATransaction.commit()
+        refreshVisibility()
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            detachObservers()
+            isEffectivelyVisible = false
+            syncMotion()
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        attachObservers()
+        applyColor()
+        refreshVisibility()
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        refreshVisibility()
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        refreshVisibility()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyColor()
     }
 
     func update(color: NSColor, moving: Bool) {
-        var cg = color.cgColor
-        effectiveAppearance.performAsCurrentDrawingAppearance { cg = color.cgColor }
+        barColor = color
+        applyColor()
+        requestedMoving = moving
+        refreshVisibility()
+    }
+
+    func tearDown() {
+        detachObservers()
+        requestedMoving = false
+        isEffectivelyVisible = false
+        syncMotion()
+    }
+
+    func refreshVisibility() {
+        let visible = computeVisibility()
+        guard visible != isEffectivelyVisible else {
+            syncMotion()
+            return
+        }
+        isEffectivelyVisible = visible
+        syncMotion()
+    }
+
+    private func computeVisibility() -> Bool {
+        guard let window, !isHiddenOrHasHiddenAncestor, !bounds.isEmpty else { return false }
+        let rect = visibleRect.intersection(bounds)
+        guard !rect.isNull, rect.width > 0, rect.height > 0 else { return false }
+        if let content = window.contentView {
+            let inContent = convert(rect, to: content)
+            let clipped = inContent.intersection(content.bounds)
+            guard !clipped.isNull, clipped.width > 0, clipped.height > 0 else { return false }
+        }
+        return true
+    }
+
+    private func applyColor() {
+        guard let barColor else { return }
+        var cg = barColor.cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance { cg = barColor.cgColor }
+        guard appliedColor != cg else { return }
+        appliedColor = cg
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for l in bars { l.backgroundColor = cg }
         CATransaction.commit()
-        guard moving != isMoving else { return }
-        isMoving = moving
+    }
+
+    private func syncMotion() {
+        let shouldMove = requestedMoving && isEffectivelyVisible
+        guard shouldMove != isMoving else { return }
+        isMoving = shouldMove
         for (i, l) in bars.enumerated() {
-            l.removeAllAnimations()
-            guard moving else { continue }
+            l.removeAnimation(forKey: "eq")
+            guard shouldMove else { continue }
             let a = CABasicAnimation(keyPath: "transform.scale.y")
             a.fromValue = Self.lows[i]
             a.toValue = 1.0
@@ -310,6 +407,39 @@ final class EqualizerBarsView: NSView {
             l.add(a, forKey: "eq")
         }
     }
+
+    private func attachObservers() {
+        detachObservers()
+        guard let window else { return }
+        let center = NotificationCenter.default
+        hasObservers = true
+        center.addObserver(self, selector: #selector(visibilityMayHaveChanged(_:)),
+                           name: NSWindow.didResizeNotification, object: window)
+        var ancestor = superview
+        while let view = ancestor {
+            if let clip = view as? NSClipView {
+                clip.postsBoundsChangedNotifications = true
+                clip.postsFrameChangedNotifications = true
+                observedClipCount += 1
+                center.addObserver(self, selector: #selector(visibilityMayHaveChanged(_:)),
+                                   name: NSView.boundsDidChangeNotification, object: clip)
+                center.addObserver(self, selector: #selector(visibilityMayHaveChanged(_:)),
+                                   name: NSView.frameDidChangeNotification, object: clip)
+            }
+            ancestor = view.superview
+        }
+    }
+
+    private func detachObservers() {
+        guard hasObservers else { return }
+        NotificationCenter.default.removeObserver(self)
+        observedClipCount = 0
+        hasObservers = false
+    }
+
+    @objc private func visibilityMayHaveChanged(_ notification: Notification) {
+        refreshVisibility()
+    }
 }
 
 // MARK: - Artwork
@@ -319,18 +449,29 @@ struct Artwork: View {
     var cornerRadius: CGFloat = 6
     var circle = false
     var placeholder: String = "music.note"
+    /// The longer side it is shown at, where it is known (RemoteImage.known).
+    var side: CGFloat? = nil
 
+    // One clip, by a plain shape: the system rounds the picture's own corners then, without
+    // drawing it aside first (as it must for a shape it can't see through).
     var body: some View {
-        RemoteImage(url: url, placeholderIcon: placeholder)
-            .clipShape(circle ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)))
-            .overlay {
-                if circle {
-                    Circle().strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
-                } else {
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
+        let picture = RemoteImage(url: url, placeholderIcon: placeholder, known: side, clips: false)
+        if circle {
+            picture
+                .clipShape(Circle())
+                .overlay { Circle().strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5).allowsHitTesting(false) }
+        } else {
+            picture
+                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                .overlay {
+                    // Square ones sit in a card that has its own edge.
+                    if cornerRadius > 0 {
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
+                            .allowsHitTesting(false)
+                    }
                 }
-            }
+        }
     }
 }
 
@@ -365,6 +506,7 @@ final class FlowLineView: NSView {
 
     private let trackLayer = CALayer()
     private let fillLayer = CALayer()
+    private var lastBounds = CGRect.null
     private var motion = Motion(fraction: 0, at: .distantPast, rate: 0)
     private var trackColor = NSColor.clear
     private var fillColor = NSColor.clear
@@ -393,15 +535,18 @@ final class FlowLineView: NSView {
             fillColor = fill
             applyColors()
         }
-        guard m != motion || rounded != self.rounded else { return }
+        let motionChanged = m != motion
+        let roundingChanged = rounded != self.rounded
+        guard motionChanged || roundingChanged else { return }
         motion = m
         self.rounded = rounded
-        restart()
+        updateLine(motionChanged: motionChanged, roundingChanged: roundingChanged)
     }
 
     override func layout() {
         super.layout()
-        restart()
+        guard bounds != lastBounds else { return }
+        updateLine()
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -416,19 +561,27 @@ final class FlowLineView: NSView {
         }
     }
 
-    /// Puts the line where it stands now and, while it fills, hands the rest of the way
-    /// to the compositor as one linear animation to the end.
-    private func restart() {
+    /// Hover changes the thickness without changing the horizontal animation.
+    /// A new playback anchor or width needs a fresh target and remaining duration.
+    private func updateLine(motionChanged: Bool = false, roundingChanged: Bool = false) {
+        let b = bounds
+        let restart = motionChanged || b.width != lastBounds.width
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        let b = bounds
-        let radius = rounded ? b.height / 2 : 0
-        trackLayer.frame = b
-        trackLayer.cornerRadius = radius
-        fillLayer.cornerRadius = radius
+        defer { CATransaction.commit() }
+
+        if b != lastBounds || roundingChanged {
+            lastBounds = b
+            let radius = rounded ? b.height / 2 : 0
+            trackLayer.frame = b
+            trackLayer.cornerRadius = radius
+            fillLayer.cornerRadius = radius
+            fillLayer.position = CGPoint(x: b.minX, y: b.midY)
+            if !restart { fillLayer.bounds.size.height = b.height }
+        }
+        guard restart else { return }
         fillLayer.removeAnimation(forKey: "flow")
         let now = min(max(motion.fraction + Date().timeIntervalSince(motion.at) * motion.rate, 0), 1)
-        fillLayer.position = CGPoint(x: 0, y: b.midY)
         fillLayer.bounds = CGRect(x: 0, y: 0, width: b.width * now, height: b.height)
         if motion.rate > 0, now < 1, b.width > 0 {
             let a = CABasicAnimation(keyPath: "bounds.size.width")
@@ -439,7 +592,6 @@ final class FlowLineView: NSView {
             fillLayer.bounds.size.width = b.width
             fillLayer.add(a, forKey: "flow")
         }
-        CATransaction.commit()
     }
 }
 
@@ -504,7 +656,7 @@ struct SectionTitle: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             if let subtitle, !subtitle.isEmpty {
-                Text(subtitle.uppercased(with: Locale(identifier: M.turkish ? "tr_TR" : "en_US")))
+                Text(subtitle.uppercased(with: M.language.locale))
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.secondary)
             }
@@ -519,7 +671,7 @@ struct SectionTitle: View {
                 }
             }
             .contentShape(Rectangle())
-            .onHover { hover = $0 }
+            .onHover { if hover != $0 { hover = $0 } }
             .onTapGesture { action?() }
         }
     }
@@ -608,46 +760,57 @@ struct ItemMenu: View {
             Button(M.t("Beğen", "Like")) { app.engine.rate(videoId: v, status: .like) }
             if app.engine.isDisliked(v) {
                 Button(M.t("Beğenmemeyi Geri Al", "Undo Dislike")) {
-                    app.engine.rate(videoId: v, status: .indifferent)
-                    app.unhide(item)
+                    app.unhide(key: v)
                 }
             } else {
                 Button(M.t("Beğenmedim (bana önerme)", "Dislike (don't recommend)")) {
-                    app.engine.rate(videoId: v, status: .dislike)
-                    app.hide(item)
+                    app.engine.rate(videoId: v, status: .dislike) { app.hide(item) }
                 }
             }
         } else if !item.isTrack, item.kind != .category {
             Divider()
             let kept = app.engine.inLibrary(item)
             if app.engine.canKeepInLibrary(item) {
+                let account = app.engine.accountTask
                 if kept {
                     Button(item.isArtist ? M.t("Abonelikten Çık", "Unsubscribe") : M.t("Kitaplıktan Kaldır", "Remove from Library")) {
-                        Task { await app.engine.setInLibrary(item, false) }
+                        account.start { _ in _ = await app.engine.setInLibrary(item, false) }
                     }
                 } else {
                     Button(item.isArtist ? M.t("Abone Ol", "Subscribe") : M.t("Kitaplığa Ekle", "Add to Library")) {
-                        Task { await app.engine.setInLibrary(item, true) }
+                        account.start { _ in _ = await app.engine.setInLibrary(item, true) }
                     }
                 }
             }
-            if !kept {
+            if app.engine.hiddenContent.isHidden(item.recommendationKey) {
+                Button(M.t("Geri Al", "Bring Back")) { app.unhide(item) }
+            } else if !kept {
                 Button(M.t("Bana önerme", "Don't recommend")) { app.hide(item) }
             }
         }
         // Put under the artist's name by someone else? (ReleaseCheck)
         if item.kind == .album || item.isTrack, ReleaseCheck.shared.artistId(for: item) != nil {
             let check = ReleaseCheck.shared
+            let epoch = app.engine.accountEpoch
             Divider()
             if check.isFake(item) {
                 Button(M.t("Sahte İşaretini Kaldır", "Not Fake After All")) {
-                    Task { await check.unmark(item) }
+                    Task {
+                        guard epoch == app.engine.accountEpoch else { return }
+                        await check.unmark(item)
+                    }
                 }
             } else {
                 Button(M.t("Sahte / Bu Sanatçıya Ait Değil", "Fake / Not This Artist's")) {
                     Task {
-                        await check.markFake(item)
-                        app.hide(item)
+                        guard epoch == app.engine.accountEpoch else { return }
+                        let marked = await check.markFake(item)
+                        guard epoch == app.engine.accountEpoch, !Task.isCancelled else { return }
+                        if marked {
+                            app.hide(item)
+                        } else {
+                            app.showNotice(M.t("Yayın işaretlenemedi.", "Couldn’t mark release."), icon: "exclamationmark.circle")
+                        }
                     }
                 }
             }
@@ -740,11 +903,17 @@ private struct NoticeToast: View {
 /// Fades a view in when it appears. Only opacity changes, so layout never animates.
 private struct FadeIn: ViewModifier {
     @ViewState var shown = false
+    @Environment(\.rowNearness) private var rowNearness
+    private var coversLoad: Bool { rowNearness?.near ?? true }
     func body(content: Content) -> some View {
         content
             .opacity(shown ? 1 : 0)
             .onAppear {
                 guard !shown else { return }
+                // A row coming in while the page scrolls is simply there: fading, the whole
+                // row would be drawn aside on every frame of it. One built ahead, far from
+                // the window, has nobody to fade in for.
+                if ScrollActivity.isScrolling || !coversLoad { shown = true; return }
                 withAnimation(.easeOut(duration: 0.35)) { shown = true }
             }
     }
@@ -767,6 +936,63 @@ private struct ToolbarEdge: ViewModifier {
 
 // MARK: - Marquee
 
+/// One cancellable glide per label, shared by automatic and pointer starts.
+@MainActor @Observable
+final class MarqueeMotion {
+    struct Request: Equatable {
+        let id: String
+        let distance: CGFloat
+
+        init?(id: String, overflow: CGFloat, visible: Bool, reduceMotion: Bool) {
+            guard visible, !reduceMotion, overflow.isFinite, overflow > 2 else { return nil }
+            self.id = id
+            distance = overflow
+        }
+
+        var duration: Double { max(1.2, Double(distance) / 32) }
+    }
+
+    private(set) var offset: CGFloat = 0
+    @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var running: Request?
+
+    func stop() {
+        task?.cancel()
+        task = nil
+        running = nil
+        if offset != 0 {
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { offset = 0 }
+        }
+    }
+
+    func start(_ request: Request?, hover: Bool = false) {
+        if hover, let running, running == request { return }
+        stop()
+        guard let request else { return }
+        running = hover ? request : nil
+        task = Task { [weak self] in
+            do {
+                if !hover { try await Task.sleep(for: .milliseconds(900)) }
+                try Task.checkCancellation()
+                self?.running = request
+                withAnimation(.linear(duration: request.duration)) { self?.offset = request.distance }
+                try await Task.sleep(for: .seconds(request.duration + 1.3))
+                try Task.checkCancellation()
+                withAnimation(.easeInOut(duration: 0.7)) { self?.offset = 0 }
+                try await Task.sleep(for: .milliseconds(800))
+                try Task.checkCancellation()
+                self?.running = nil
+                self?.task = nil
+            } catch {
+                // stop() already reset this run. A newer task may own the label now.
+                return
+            }
+        }
+    }
+}
+
 /// One line that doesn't fit: shortly after it appears (and again on hover) it glides to
 /// show its end, pauses, glides back and then rests at the start, with the overflow
 /// softly faded out at the edge.
@@ -777,13 +1003,16 @@ struct Marquee<Content: View>: View {
 
     @ViewState var contentWidth: CGFloat = 0
     @ViewState var boxWidth: CGFloat = 0
-    @ViewState var offset: CGFloat = 0
-    @ViewState var running = false
+    @ViewState private var motion = MarqueeMotion()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var overflow: CGFloat { max(0, contentWidth - boxWidth) }
 
     var body: some View {
         let over = overflow > 2
+        let request = MarqueeMotion.Request(id: id, overflow: overflow,
+                                             visible: AppActivity.shared.isVisible, reduceMotion: reduceMotion)
+        let offset = motion.offset
         // The box is exactly as wide as the space offered: a hidden 1-point-wide copy of
         // the line gives it the line's height without letting a long line widen it (a
         // long title used to stretch the box, so it never looked too long to scroll).
@@ -798,46 +1027,33 @@ struct Marquee<Content: View>: View {
                         .fixedSize()
                         .background(GeometryReader { g in
                             Color.clear
-                                .onAppear { contentWidth = g.size.width }
-                                .onChange(of: g.size.width) { _, w in contentWidth = w }
+                                .onAppear { if contentWidth != g.size.width { contentWidth = g.size.width } }
+                                .onChange(of: g.size.width) { _, w in if contentWidth != w { contentWidth = w } }
                         })
                         .offset(x: -offset)
                         .frame(width: box.size.width, height: box.size.height, alignment: .leading)
                         .clipped()
                         .mask {
-                            // Fade the cut edge(s) instead of a hard clip.
-                            LinearGradient(stops: [
-                                .init(color: offset > 1 ? .clear : .black, location: 0),
-                                .init(color: .black, location: over ? 0.04 : 0),
-                                .init(color: .black, location: over ? 0.9 : 1),
-                                .init(color: over && offset < overflow - 1 ? .clear : .black, location: 1),
-                            ], startPoint: .leading, endPoint: .trailing)
+                            if over {
+                                // Fade the cut edge(s) instead of a hard clip.
+                                LinearGradient(stops: [
+                                    .init(color: offset > 1 ? .clear : .black, location: 0),
+                                    .init(color: .black, location: 0.04),
+                                    .init(color: .black, location: 0.9),
+                                    .init(color: offset < overflow - 1 ? .clear : .black, location: 1),
+                                ], startPoint: .leading, endPoint: .trailing)
+                            } else {
+                                Rectangle()
+                            }
                         }
-                        .onAppear { boxWidth = box.size.width }
-                        .onChange(of: box.size.width) { _, w in boxWidth = w }
+                        .onAppear { if boxWidth != box.size.width { boxWidth = box.size.width } }
+                        .onChange(of: box.size.width) { _, w in if boxWidth != w { boxWidth = w } }
                 }
             }
             .onHover { inside in
-                if inside { Task { await glide() } }
+                if inside, let request { motion.start(request, hover: true) }
             }
-            .task(id: id) {
-                offset = 0
-                running = false
-                try? await Task.sleep(nanoseconds: 900_000_000)
-                guard !Task.isCancelled else { return }
-                await glide()
-            }
-    }
-
-    private func glide() async {
-        guard !running, overflow > 2 else { return }
-        running = true
-        defer { running = false }
-        let distance = overflow
-        let duration = max(1.2, Double(distance) / 32)
-        withAnimation(.linear(duration: duration)) { offset = distance }
-        try? await Task.sleep(nanoseconds: UInt64((duration + 1.3) * 1_000_000_000))
-        withAnimation(.easeInOut(duration: 0.7)) { offset = 0 }
-        try? await Task.sleep(nanoseconds: 800_000_000)
+            .onChange(of: request, initial: true) { _, next in motion.start(next) }
+            .onDisappear { motion.stop() }
     }
 }

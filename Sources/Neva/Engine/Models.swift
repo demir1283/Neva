@@ -58,7 +58,6 @@ struct ShelfLayout: StringCode {
     static let top = ShelfLayout(rawValue: "top")
     static let shortcuts = ShelfLayout(rawValue: "shortcuts")
     static let picks = ShelfLayout(rawValue: "picks")
-    static let spotlight = ShelfLayout(rawValue: "spotlight")
     static let similar = ShelfLayout(rawValue: "similar")
 }
 
@@ -125,8 +124,6 @@ struct MediaItem: Codable, Identifiable, Hashable {
     let color: String?
     /// Entry id inside a playlist (needed to remove or move it).
     var setVideoId: String? = nil
-    /// A wide picture behind the item (an artist's banner), for the home page's cards.
-    var banner: String? = nil
     /// The channel's picture beside the title (home page notifications).
     var avatar: String? = nil
     /// A notification not read yet on YouTube: a dot before the title.
@@ -216,7 +213,7 @@ struct FilterChip: Codable, Hashable, Identifiable {
     var id: String { title + (params ?? "") }
 }
 
-struct PageHeader: Codable {
+struct PageHeader: Codable, Equatable {
     let style: HeaderStyle
     let title: String
     let subtitle: String
@@ -243,6 +240,8 @@ struct PageHeader: Codable {
     var subscriberShort: String? = nil
     var subscribeParams: String? = nil
     var unsubscribeParams: String? = nil
+    /// An artist's page without a wide picture: `thumbnail` is their profile picture.
+    var portrait: Bool? = nil
 }
 
 /// A playlist offered in "Çalma listesine ekle".
@@ -267,6 +266,14 @@ struct PlaylistIndexData: Codable {
     let title: String
     let thumbnail: String?
     let tracks: [Track]
+    /// False: some of its pages couldn't be read.
+    var complete: Bool? = nil
+    /// No songs: the kinds of parts the answer had, for the log.
+    var shape: String? = nil
+
+    /// Every song is here, as far as the answer tells. An answer without any may be YouTube
+    /// leaving them out, so it doesn't count as "there are none".
+    var isWhole: Bool { complete != false && !tracks.isEmpty }
 }
 
 /// A library playlist with the ids (and title/artist keys) of its songs.
@@ -414,8 +421,22 @@ struct QueueEntry: Codable, Identifiable, Equatable {
     /// cleanup never moves them.
     var added: String? = nil
     var id: Int { index }
-    /// Identity in lists that animate removals (the index shifts when a row goes).
-    var rowKey: String { added ?? videoId ?? "\(index)-\(title)" }
+    /// One identity per occurrence, assigned by QueueStore. Never sent to the service or saved.
+    var rowKey: UInt64 = 0
+
+    // Queue membership does not change the underlying recording or saved-session data.
+    static func == (a: Self, b: Self) -> Bool {
+        a.index == b.index && a.title == b.title && a.subtitle == b.subtitle
+            && a.duration == b.duration && a.thumbnail == b.thumbnail && a.selected == b.selected
+            && a.videoId == b.videoId && a.endpoint == b.endpoint && a.art == b.art
+            && a.artists == b.artists && a.album == b.album && a.like == b.like
+            && a.videoType == b.videoType && a.alt == b.alt && a.added == b.added
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case index, title, subtitle, duration, thumbnail, selected, videoId, endpoint, art
+        case artists, album, like, videoType, alt, added
+    }
 
     /// "3:45" / "1:02:03" → seconds.
     var seconds: Double {
@@ -439,6 +460,8 @@ struct YouTubeFeed: Decodable {
     let musicOnly: Bool
     /// When nothing came: the answer's shape (keys only, no content), for the diagnostic log.
     var summary: String? = nil
+    /// The next page of a search.
+    var continuation: String? = nil
 }
 
 struct YouTubeVideo: Decodable {
@@ -543,6 +566,8 @@ struct PlayerData: Codable {
     let hls: String?
     let sabr: Bool
     let loudnessDb: Double?
+    /// Which of regular YouTube's players answered (ytPlayerData), for the log.
+    var client: String? = nil
 }
 
 struct BylineLink: Codable, Hashable {

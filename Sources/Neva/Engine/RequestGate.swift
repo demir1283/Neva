@@ -28,7 +28,7 @@ actor RequestGate {
         /// Commands of the data script that ask for many pages in the background: they
         /// wait behind what the listener is waiting for. Everything else is `high`.
         static let backgroundCommands: Set<String> = [
-            "channelPhotos", "playlistIndex", "libraryPage", "more", "categoryCovers", "ytRelated", "ytSearch",
+            "channelPhotos", "playlistIndex", "libraryPage", "more", "categoryCovers", "ytRelated", "ytSearch", "videoDurations",
         ]
 
         static func of(command name: String) -> Priority {
@@ -57,6 +57,12 @@ actor RequestGate {
             if priority == .high { high.append(e) } else { normal.append(e) }
         }
 
+        mutating func remove(where matches: (Element) -> Bool) -> Element? {
+            if let i = high.firstIndex(where: matches) { return high.remove(at: i) }
+            if let i = normal.firstIndex(where: matches) { return normal.remove(at: i) }
+            return nil
+        }
+
         mutating func pop() -> Element? {
             if !high.isEmpty, normal.isEmpty || servedHigh < highRun {
                 servedHigh += 1
@@ -72,26 +78,45 @@ actor RequestGate {
 
     private let perHost: Int
     private var active: [String: Int] = [:]
-    private var waiting: [String: WaitList<CheckedContinuation<Void, Never>>] = [:]
+    private struct Waiter {
+        let id: UUID
+        let result: CheckedContinuation<Bool, Never>
+    }
+    private var waiting: [String: WaitList<Waiter>] = [:]
 
     init(perHost: Int) {
         self.perHost = perHost
     }
 
     /// A place for one request to `host`: at once while there is room, otherwise in line.
-    func acquire(_ host: String, _ priority: Priority) async {
+    @discardableResult
+    func acquire(_ host: String, _ priority: Priority) async -> Bool {
+        guard !Task.isCancelled else { return false }
         if active[host, default: 0] < perHost {
             active[host, default: 0] += 1
-            return
+            return true
         }
-        await withCheckedContinuation { waiting[host, default: WaitList()].push($0, priority) }
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation {
+                waiting[host, default: WaitList()].push(Waiter(id: id, result: $0), priority)
+            }
+        } onCancel: {
+            Task { await self.cancel(host, id) }
+        }
+    }
+
+    private func cancel(_ host: String, _ id: UUID) {
+        guard let waiter = waiting[host]?.remove(where: { $0.id == id }) else { return }
+        if waiting[host]?.isEmpty == true { waiting[host] = nil }
+        waiter.result.resume(returning: false)
     }
 
     /// The place goes straight to the next in line (high first), if any.
     func release(_ host: String) {
         if var line = waiting[host], let next = line.pop() {
             waiting[host] = line.isEmpty ? nil : line
-            next.resume()
+            next.result.resume(returning: true)
         } else {
             active[host, default: 1] -= 1
             if active[host] == 0 { active[host] = nil }
@@ -110,7 +135,11 @@ actor RequestGate {
         var attempt = 0
         while true {
             let asked = Date()
-            await acquire(host, priority)
+            guard await acquire(host, priority) else { return (nil, 0, CancellationError()) }
+            if Task.isCancelled {
+                release(host)
+                return (nil, 0, CancellationError())
+            }
             // Diagnostics: a request that waited long for a place, or took long, is logged
             // (a slow answer holds one of the host's six places).
             let waited = Date().timeIntervalSince(asked)

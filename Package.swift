@@ -9,6 +9,7 @@ let package = Package(
             name: "Neva",
             path: "Sources/Neva",
             linkerSettings: [
+                .linkedLibrary("sqlite3"),
                 .linkedFramework("WebKit"),
                 .linkedFramework("MediaPlayer"),
                 .linkedFramework("AVFoundation"),

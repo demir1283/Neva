@@ -3,6 +3,7 @@ import SwiftUI
 /// Renders any YouTube Music shelf in the matching style.
 struct ShelfView: View {
     let section: Shelf
+    var alreadyFiltered = false
     var trackLimit = 6
     /// Rows to wrap a card row into (instead of one row to scroll), when the page has
     /// little else to show (ShelfGrid.rows).
@@ -11,6 +12,7 @@ struct ShelfView: View {
 
     /// Without what the user said not to recommend (it leaves at once, the rest closes up).
     private var visible: Shelf {
+        guard !alreadyFiltered else { return section }
         let hidden = app.hiddenKeys
         guard !hidden.isEmpty, section.items.contains(where: { hidden.contains($0.recommendationKey) }) else { return section }
         var s = section
@@ -33,16 +35,14 @@ struct ShelfView: View {
             case .picks:
                 PicksRow(section: section)
             case .similar:
-                SimilarRow(section: section)
-            case .spotlight:
-                SpotlightGrid(section: section)
+                SimilarRow(section: section, alreadyFiltered: alreadyFiltered)
             case .nav:
                 CategoryGrid(section: section)
             case .top:
                 EmptyView()
             case .list:
                 if !section.hasTracks {
-                    CardCarousel(section: section)
+                    CardCarousel(section: section, alreadyFiltered: alreadyFiltered)
                 } else if section.items.count > 8 {
                     SongGrid(section: section)
                 } else {
@@ -52,7 +52,7 @@ struct ShelfView: View {
                 if let rows = gridRows {
                     ShelfGrid(section: section, rows: rows)
                 } else {
-                    CardCarousel(section: section)
+                    CardCarousel(section: section, alreadyFiltered: alreadyFiltered)
                 }
             }
             }
@@ -84,7 +84,7 @@ struct ShelfGrid: View {
     nonisolated static func rows(for sections: [Shelf]) -> [String: Int] {
         let big = sections.filter { s in
             s.items.count >= 6
-                && ![.shortcuts, .picks, .similar, .spotlight, .nav, .top, .list].contains(s.layout)
+                && ![.shortcuts, .picks, .similar, .nav, .top, .list].contains(s.layout)
         }
         guard sections.count <= 4, !big.isEmpty, big.count <= 2 else { return [:] }
         let rows = big.count == 1 ? 3 : 2
@@ -131,19 +131,64 @@ private struct ShelfHeader: View {
     }
 }
 
+private struct FadesHiddenKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// Search results: what was disliked or not to be recommended stays among them, faded
+    /// (you looked for it). Everywhere else such cards leave.
+    var fadesHidden: Bool {
+        get { self[FadesHiddenKey.self] }
+        set { self[FadesHiddenKey.self] = newValue }
+    }
+}
+
+private struct OwnerHiddenKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// The page is a disliked artist's own, or a release of theirs: what names no artist on
+    /// it is theirs too.
+    var ownerHidden: Bool {
+        get { self[OwnerHiddenKey.self] }
+        set { self[OwnerHiddenKey.self] = newValue }
+    }
+}
+
+/// How faint a disliked item is in a list that keeps it (whole again under the pointer).
+enum HiddenFade {
+    static let opacity = 0.45
+}
+
+/// The mark beside a disliked item's title.
+struct DislikedMark: View {
+    var body: some View {
+        Image(systemName: "hand.thumbsdown.fill")
+            .font(.system(size: 10))
+            .foregroundStyle(.secondary)
+            .accessibilityLabel(M.t("Beğenilmedi", "Disliked"))
+            .transition(.softReveal)
+    }
+}
+
 // MARK: - Card carousel
 
 struct CardCarousel: View {
     let section: Shelf
+    var alreadyFiltered = false
     @ViewState var hover = false
     @ViewState var position: String? = nil
     /// Width the row has on screen: the arrows show only when the cards don't all fit.
     @ViewState var viewport: CGFloat = 0
     @Environment(\.density) private var d
+    @Environment(\.fadesHidden) private var fadesHidden
     @Environment(AppModel.self) private var app
 
     /// Without what the user said not to recommend: it leaves at once, wherever the row is.
     private var items: [MediaItem] {
+        if alreadyFiltered || fadesHidden { return section.items }
         let hidden = app.hiddenKeys
         return hidden.isEmpty ? section.items : section.items.filter { !hidden.contains($0.recommendationKey) }
     }
@@ -178,8 +223,8 @@ struct CardCarousel: View {
             .frame(height: imageH + d.v(44, 50))
             .background(GeometryReader { g in
                 Color.clear
-                    .onAppear { viewport = g.size.width }
-                    .onChange(of: g.size.width) { _, w in viewport = w }
+                    .onAppear { if viewport != g.size.width { viewport = g.size.width } }
+                    .onChange(of: g.size.width) { _, w in if viewport != w { viewport = w } }
             })
             .overlay(alignment: .leading) {
                 if hover && overflows && index > 0 {
@@ -219,6 +264,7 @@ struct CarouselArrow: View {
                 .glassCircle()
         }
         .buttonStyle(PressScaleStyle())
+        .accessibilityLabel(system == "chevron.left" ? M.t("Önceki öğeler", "Previous items") : M.t("Sonraki öğeler", "Next items"))
         .offset(y: -22)
         .transition(.opacity)
     }
@@ -231,7 +277,15 @@ struct ItemCard: View {
     var imageHeight: CGFloat? = nil
     @Environment(AppModel.self) private var app
     @ViewState var hover = false
+    @ViewState var fetchedDuration: (key: String, value: String)? = nil
     @Environment(\.density) private var d
+    @Environment(\.ownerHidden) private var ownerHidden
+
+    /// Disliked, or by a disliked artist. (Where such cards leave, their row took them out.)
+    private var isHidden: Bool {
+        app.engine.hiddenContent.hides(item)
+            || (ownerHidden && item.artists.isEmpty && !item.isArtist && item.kind != .playlist)
+    }
 
     private var isCurrent: Bool {
         guard let v = item.videoId else { return false }
@@ -242,14 +296,37 @@ struct ItemCard: View {
         item.play != nil || item.videoId != nil || item.playlistId != nil || item.kind == .album
     }
 
+    private var isWideVideo: Bool {
+        item.wide && item.videoId != nil && item.kind != .mix
+    }
+
+    private var durationKey: String? {
+        guard isWideVideo, let v = item.videoId else { return nil }
+        return "\(app.engine.accountEpoch)|\(v)"
+    }
+
+    private var displayedDuration: String? {
+        guard isWideVideo else { return nil }
+        if let dur = item.duration, !dur.isEmpty { return dur }
+        if let v = item.videoId, let cached = app.engine.cachedVideoDuration(v) { return cached }
+        if let key = durationKey, let fetched = fetchedDuration, fetched.key == key { return fetched.value }
+        return nil
+    }
+
+    private var durationFetchKey: String? {
+        guard displayedDuration == nil, AppActivity.shared.isVisible else { return nil }
+        return durationKey
+    }
+
     var body: some View {
+        let hidden = isHidden
         VStack(alignment: .leading, spacing: 6) {
             ZStack(alignment: .bottomLeading) {
                 Artwork(url: item.thumbnail, cornerRadius: 8,
-                        placeholder: item.isArtist ? "person.fill" : "music.note")
+                        placeholder: item.isArtist ? "person.fill" : "music.note", side: max(width, imageHeight ?? 0))
                     .frame(width: width, height: imageHeight ?? (item.wide ? width * 9 / 16 : width))
-                    .cardShadow(cornerRadius: 8, opacity: hover ? 0.25 : 0.12,
-                                radius: hover ? 10 : 4, y: 3)
+                    .cardShadow(cornerRadius: 8, opacity: hover ? 0.25 : 0, radius: 10, y: 3)
+                    .allowsHitTesting(false)
                 if item.kind == .mix {
                     MixBand(title: item.title, width: width)
                 }
@@ -280,6 +357,18 @@ struct ItemCard: View {
                     .padding(d.v(8, 10))
                     .transition(.opacity)
                 }
+                if let duration = displayedDuration {
+                    Text(duration)
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(.black.opacity(0.78)))
+                        .padding(d.v(6, 8))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                }
             }
             .frame(width: width, height: imageHeight ?? (item.wide ? width * 9 / 16 : width))
 
@@ -300,13 +389,14 @@ struct ItemCard: View {
                             .foregroundStyle(isCurrent ? Color.brand : Color.primary)
                             .lineLimit(1)
                         if item.explicit { ExplicitBadge() }
+                        if hidden { DislikedMark() }
                     }
                     if !item.isArtist {
                         // A subtitle starting with the artists' names ("Tiësto • Single • 2025",
                         // a video's channels "A ve B • 3:45"): each name links to its page.
                         if let byline = Self.byline(item) {
                             HStack(spacing: 0) {
-                                ArtistByline(artists: item.artists, fallback: byline.names, font: .system(size: d.v(11, 12)))
+                                ArtistByline(artists: item.artists, fallback: byline.names, font: .system(size: d.v(11, 12)), links: hover)
                                     .layoutPriority(1)
                                 Text(byline.rest)
                                     .font(.system(size: d.v(11, 12)))
@@ -325,12 +415,49 @@ struct ItemCard: View {
             }
             .frame(width: width, alignment: item.isArtist ? .center : .leading)
         }
+        .opacity(hidden && !hover ? HiddenFade.opacity : 1)
+        .animation(.soft, value: hidden)
         .contentShape(Rectangle())
         // Continuous hover (plain onHover can miss cards that scrolled under the pointer with
         // the carousel arrows), ignored while the page scrolls under a still pointer.
         .scrollAwareHover($hover, animation: .easeOut(duration: 0.15))
         .onTapGesture { app.open(item) }
         .contextMenu { ItemMenu(item: item) }
+        .background {
+            if let key = durationFetchKey, let v = item.videoId {
+                CardDuration(key: key, videoId: v) { fetchedDuration = (key, $0) }
+            }
+        }
+    }
+}
+
+/// Looks up a video card's length once the card is near the window. A view of its own: the
+/// card isn't made again as it comes near or goes.
+private struct CardDuration: View {
+    let key: String
+    let videoId: String
+    let found: (String) -> Void
+    @Environment(\.rowNearness) private var rowNearness
+    private var coversLoad: Bool { rowNearness?.near ?? true }
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        Color.clear
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .task(id: coversLoad ? key : nil) { [account = app.engine.accountTask] in
+                guard coversLoad, account.isCurrent, AppActivity.shared.isVisible else { return }
+                // Avoid firing network requests for cards scrolled past quickly; cached durations
+                // already render immediately via `displayedDuration` without entering this task.
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                guard !Task.isCancelled, account.isCurrent, AppActivity.shared.isVisible else { return }
+                if let loaded = await app.engine.videoDuration(videoId) {
+                    // The card changes once the page is still.
+                    while ScrollActivity.isScrolling, !Task.isCancelled { try? await Task.sleep(nanoseconds: 200_000_000) }
+                    guard account.isCurrent, !Task.isCancelled else { return }
+                    found(loaded)
+                }
+            }
     }
 }
 
@@ -381,8 +508,8 @@ struct SongGrid: View {
             .frame(height: CGFloat(rows) * rowH)
             .background(GeometryReader { g in
                 Color.clear
-                    .onAppear { viewport = g.size.width }
-                    .onChange(of: g.size.width) { _, w in viewport = w }
+                    .onAppear { if viewport != g.size.width { viewport = g.size.width } }
+                    .onChange(of: g.size.width) { _, w in if viewport != w { viewport = w } }
             })
             .overlay(alignment: .leading) {
                 if hover && overflows && index > 0 {
@@ -415,18 +542,21 @@ struct CompactSongRow: View {
     @ViewState var hover = false
     @Environment(\.density) private var d
 
-    private var isCurrent: Bool { item.videoId != nil && app.engine.track?.videoId == item.videoId }
+    private var isCurrent: Bool { app.engine.isCurrentTrack(item.videoId) }
 
     var body: some View {
+        let current = isCurrent
+        let playing = current && app.engine.isPlaying
+        let hidden = app.engine.hiddenContent.hides(item)
         HStack(spacing: 10) {
             ZStack {
-                Artwork(url: item.thumbnail, cornerRadius: 4)
-                if hover || isCurrent {
+                Artwork(url: item.thumbnail, cornerRadius: 4, side: d.songArt)
+                if hover || current {
                     Color.black.opacity(0.4).clipShape(RoundedRectangle(cornerRadius: 4))
-                    if isCurrent && app.engine.isPlaying && !hover {
+                    if playing && !hover {
                         EqualizerIcon(color: .white)
                     } else {
-                        Image(systemName: isCurrent && app.engine.isPlaying ? "pause.fill" : "play.fill")
+                        Image(systemName: playing ? "pause.fill" : "play.fill")
                             .font(.system(size: 13, weight: .bold))
                             .foregroundStyle(.white)
                     }
@@ -439,14 +569,17 @@ struct CompactSongRow: View {
                 HStack(spacing: 4) {
                     Text(item.title)
                         .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(isCurrent ? Color.brand : Color.primary)
+                        .foregroundStyle(current ? Color.brand : Color.primary)
                         .lineLimit(1)
                     if item.explicit { ExplicitBadge() }
+                    if hidden { DislikedMark() }
                 }
-                ArtistByline(artists: item.artists, fallback: item.subtitle, font: .system(size: 12))
+                ArtistByline(artists: item.artists, fallback: item.subtitle, font: .system(size: 12), links: hover)
             }
             Spacer(minLength: 0)
         }
+        .opacity(hidden && !hover ? HiddenFade.opacity : 1)
+        .animation(.soft, value: hidden)
         .padding(.vertical, d.v(4, 6))
         .overlay(alignment: .bottom) {
             Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 0.5).padding(.leading, d.songArt + 10)
@@ -493,10 +626,12 @@ struct TrackList: View {
     var showHeader = true
     var context: String?
     var onReachEnd: (() -> Void)?
+    var summary: TrackColumnSummary? = nil
 
     var body: some View {
         TrackListRows(items: items, numbered: numbered, showArtwork: showArtwork,
-                      showAlbum: showAlbum, showHeader: showHeader, context: context, onReachEnd: onReachEnd)
+                      showAlbum: showAlbum, showHeader: showHeader, context: context, onReachEnd: onReachEnd,
+                      summary: summary ?? TrackColumnSummary(items))
     }
 }
 
@@ -508,38 +643,34 @@ private struct TrackListRows: View {
     let showHeader: Bool
     let context: String?
     let onReachEnd: (() -> Void)?
-    @ViewState var width: CGFloat = 900
+    let summary: TrackColumnSummary
+    @ViewState var width = TrackListColumns.Width.wide
     /// On an artist's own page: their name, left out of the Artist column.
     @Environment(\.pageArtist) private var pageArtist
 
     var body: some View {
-        // On the artist's page the Artist column names only the others (features); with
-        // none in the list, it goes.
         let leaveOut = pageArtist.flatMap { $0.isEmpty ? nil : $0 }
-        let artistColumn = leaveOut.map { name in
-            items.contains { item in item.artists.contains { !Self.same($0.name, name) } }
-        } ?? true
-        // The third column: the songs' albums; for episodes and videos, which have none,
-        // the date they came out (taken out of "12 B görüntüleme • 11 Eyl 2025"); else none.
-        let third = showAlbum && width > 700 ? ThirdColumn(items) : .hidden
-        let time = TimeColumn(items)
-        // Albums and playlists: how often each song was played, in a column of its own.
-        let plays = third != .date && width > 640 && items.contains { $0.isTrack && $0.plays != nil }
-        // Room for an hour ("3:26:23", long episodes) when a row needs it.
-        let timeWidth: CGFloat = items.contains { item in
-            (item.duration ?? "").filter { $0 == ":" }.count >= 2
-        } ? 62 : 48
+        let columns = TrackListColumns(items, width: width, showAlbum: showAlbum, showHeader: showHeader,
+                                       excluding: leaveOut, diagnostics: EngineLog.enabled, summary: summary)
+        let artistColumn = columns.artist
+        let third = columns.third
+        let time = columns.time
+        let plays = columns.plays
+        let timeWidth = columns.timeWidth
         VStack(spacing: 0) {
             if showHeader {
                 TrackListHeader(numbered: numbered, showArtwork: showArtwork, third: third,
-                                secondTitle: plays ? M.t("Sanatçı", "Artist") : Self.secondColumnTitle(items),
+                                secondTitle: columns.secondShowsPlays ? M.t("Dinlenme", "Plays") : M.t("Sanatçı", "Artist"),
                                 showSecond: artistColumn,
                                 plays: plays, time: time, timeWidth: timeWidth)
             }
             LazyVStack(spacing: 0) {
-                ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
+                ForEach(IndexedMediaItems(items), id: \.element.id) { i, item in
+                    let text = TrackRowText(artists: item.artists, subtitle: item.subtitle, excluding: leaveOut,
+                                            showSecond: artistColumn && item.isTrack, showDate: third == .date,
+                                            showPlays: plays, parts: item.artists.isEmpty ? summary.parts(for: item.subtitle) : nil)
                     TrackRow(item: item, index: numbered ? i + 1 : nil, showArtwork: showArtwork,
-                             showSecond: artistColumn, leaveOutArtist: leaveOut,
+                             showSecond: artistColumn, text: text,
                              showAlbum: third == .album, showDate: third == .date, showPlays: plays,
                              showTime: time != .hidden, timeWidth: timeWidth, striped: i % 2 == 0, context: context)
                         .onAppear { if i >= items.count - 4 { onReachEnd?() } }
@@ -548,109 +679,46 @@ private struct TrackListRows: View {
         }
         // Troubleshooting log: which columns of this list are left empty, and how often.
         // Counted once the list has settled (lengths and play counts arrive a moment later).
-        .task(id: "\(items.count)|\(items.filter { $0.plays != nil }.count)|\(items.filter { $0.duration != nil }.count)|\(artistColumn)|\(third)|\(plays)") {
-            guard EngineLog.enabled else { return }
+        .task(id: columns.diagnosticKey) {
+            guard columns.diagnosticKey != nil else { return }
             try? await Task.sleep(nanoseconds: 3_000_000_000)
             guard !Task.isCancelled else { return }
             Self.logGaps(items, artist: artistColumn, third: third, plays: plays, time: time)
         }
-        .background(GeometryReader { g in Color.clear.onAppear { width = g.size.width }.onChange(of: g.size.width) { _, w in width = w } })
+        .background(GeometryReader { g in
+            Color.clear.onChange(of: TrackListColumns.Width(g.size.width), initial: true) { _, band in
+                if width != band { width = band }
+            }
+        })
     }
 
-    static func same(_ a: String, _ b: String) -> Bool { TrackListRowsNames.same(a, b) }
-
     /// Lists already reported (one line per list and column set).
-    @MainActor private static var reported: Set<String> = []
+    @MainActor private static let reported = LRUCache<Bool>(limit: 128)
 
     /// Writes how many rows of a list leave a shown column empty, if any do.
     @MainActor static func logGaps(_ items: [MediaItem], artist: Bool, third: ThirdColumn, plays: Bool, time: TimeColumn) {
-        let rows = items.filter(\.isTrack)
-        guard !rows.isEmpty else { return }
-        var gaps: [String] = []
-        func count(_ name: String, _ shown: Bool, _ empty: (MediaItem) -> Bool) {
-            guard shown else { return }
-            let missing = rows.filter(empty)
-            if !missing.isEmpty {
-                gaps.append("\(name) \(missing.count) (\(missing.prefix(3).map(\.title).joined(separator: "; ")))")
-            }
+        var count = 0, artists = 0, albums = 0, dates = 0, playCounts = 0, times = 0
+        var firstID: String?
+        for item in items where item.isTrack {
+            if firstID == nil { firstID = item.id }
+            count += 1
+            if artist && item.artists.isEmpty && PlayCount.without(item.subtitle).isEmpty { artists += 1 }
+            if third == .album && item.album == nil && item.kind != .video { albums += 1 }
+            if third == .date && !PlayCount.hasDate(item.subtitle) { dates += 1 }
+            if plays && item.plays == nil { playCounts += 1 }
+            if time != .hidden && item.duration == nil && item.releaseYear == nil { times += 1 }
         }
-        count("Sanatçı", artist) { $0.artists.isEmpty && PlayCount.without($0.subtitle).isEmpty }
-        count("Albüm", third == .album) { $0.album == nil && $0.kind != .video }
-        count("Yayın Tarihi", third == .date) { PlayCount.split($0.subtitle) == nil }
-        count("Dinlenme", plays) { $0.plays == nil }
-        count("Süre", time != .hidden) { $0.duration == nil && $0.releaseYear == nil }
+        guard let firstID else { return }
+        let gaps = [("Sanatçı", artists), ("Albüm", albums), ("Yayın Tarihi", dates),
+                    ("Dinlenme", playCounts), ("Süre", times)].compactMap { name, missing in
+            missing > 0 ? "\(name) \(missing)" : nil
+        }
         guard !gaps.isEmpty else { return }
-        let key = "\(rows.first?.id ?? "")|\(rows.count)|\(gaps)"
-        guard reported.insert(key).inserted else { return }
-        EngineLog.write("Boş hücreler (\(rows.count) satır, ilk: \(rows.first?.title ?? "")): \(gaps.joined(separator: ", "))")
-    }
-
-    /// Album pages list play counts ("28 Mn dinlenme") where other lists show artists.
-    static func secondColumnTitle(_ items: [MediaItem]) -> String {
-        let tracks = items.filter(\.isTrack)
-        guard !tracks.isEmpty, tracks.allSatisfy({ $0.artists.isEmpty }) else { return M.t("Sanatçı", "Artist") }
-        let counts = tracks.filter { PlayCount.isCount($0.subtitle) }
-        return counts.count * 2 >= tracks.count ? M.t("Dinlenme", "Plays") : M.t("Sanatçı", "Artist")
-    }
-}
-
-/// Artist names compared as people read them (case and accents aside).
-enum TrackListRowsNames {
-    static func same(_ a: String, _ b: String) -> Bool {
-        a.compare(b, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
-    }
-}
-
-/// A row's play count and the rest of its subtitle: "12 B görüntüleme • 11 Eyl 2025" →
-/// ("12 B görüntüleme", "11 Eyl 2025").
-enum PlayCount {
-    static let words = ["dinlenme", "plays", "play", "görüntüleme", "izlenme", "views", "view"]
-    static let columnWidth: CGFloat = 92
-
-    /// A count needs its number too ("Playboi Carti" isn't one).
-    static func isCount(_ text: String) -> Bool {
-        let s = text.lowercased()
-        return s.contains(where: \.isNumber) && words.contains { s.contains($0) }
-    }
-
-    /// The subtitle without its play count: "Justice • 4,3 Mn dinlenme" → "Justice".
-    static func without(_ subtitle: String) -> String {
-        subtitle.components(separatedBy: " • ").filter { !$0.isEmpty && !isCount($0) }.joined(separator: " • ")
-    }
-
-    static func split(_ subtitle: String) -> (count: String, date: String)? {
-        let parts = subtitle.components(separatedBy: " • ").filter { !$0.isEmpty }
-        guard parts.count >= 2, let i = parts.firstIndex(where: isCount) else { return nil }
-        let rest = parts.enumerated().filter { $0.offset != i }.map(\.element)
-        return (parts[i], rest.joined(separator: " • "))
-    }
-}
-
-/// What a list's third column holds.
-enum ThirdColumn {
-    case album, date, hidden
-
-    init(_ items: [MediaItem]) {
-        let tracks = items.filter(\.isTrack)
-        if tracks.isEmpty || tracks.contains(where: { $0.album != nil }) {
-            self = .album
-        } else if tracks.filter({ $0.artists.isEmpty && PlayCount.split($0.subtitle) != nil }).count * 2 >= tracks.count {
-            self = .date
-        } else {
-            self = .hidden
-        }
-    }
-}
-
-/// What a list's last column holds: the songs' lengths, the releases' years (an artist's
-/// albums and singles), or nothing when no row has either (the column then goes).
-enum TimeColumn {
-    case duration, year, hidden
-
-    init(_ items: [MediaItem]) {
-        if items.contains(where: { $0.duration?.isEmpty == false }) { self = .duration }
-        else if items.contains(where: { $0.releaseYear != nil }) { self = .year }
-        else { self = .hidden }
+        let summary = gaps.joined(separator: ", ")
+        let key = "\(firstID)|\(count)|\(summary)"
+        guard reported.value(for: key) == nil else { return }
+        reported.insert(true, for: key)
+        EngineLog.write("Boş hücreler (\(count) satır): \(summary)")
     }
 }
 
@@ -702,6 +770,7 @@ struct TrackListHeader: View {
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(Color.brand.opacity(0.85))
                         .help(M.t("Süre", "Length"))
+                        .accessibilityLabel(M.t("Süre", "Length"))
                         .frame(width: timeWidth, alignment: .trailing)
                 case .year:
                     ColumnTitle(M.t("Yıl", "Year"), icon: "calendar")
@@ -749,8 +818,8 @@ struct TrackRow: View {
     var showArtwork = true
     /// The Artist column (gone on an artist's page whose songs are all theirs).
     var showSecond = true
-    /// On an artist's page: their own name, left out of the Artist column.
-    var leaveOutArtist: String? = nil
+    // Prepared by the list, independent of hover and playback changes.
+    let text: TrackRowText
     var showAlbum = true
     /// Episodes and videos: their date in a column of its own, out of the subtitle.
     var showDate = false
@@ -765,32 +834,34 @@ struct TrackRow: View {
     @Environment(AppModel.self) private var app
     @ViewState var hover = false
     @Environment(\.density) private var d
+    @Environment(\.ownerHidden) private var ownerHidden
 
-    private var isCurrent: Bool { item.videoId != nil && app.engine.track?.videoId == item.videoId }
-    /// The play count and the date, when the date has its own column.
-    private var dated: (count: String, date: String)? {
-        showDate && item.artists.isEmpty ? PlayCount.split(item.subtitle) : nil
-    }
+    private var isCurrent: Bool { app.engine.isCurrentTrack(item.videoId) }
 
     /// Said "don't recommend" / disliked: the song stays in its list, faded and marked, and
     /// is left out when the list plays (unless clicked itself).
-    private var isHidden: Bool { item.isTrack && app.hiddenKeys.contains(item.recommendationKey) }
+    private var isHidden: Bool {
+        item.isTrack && (app.engine.hiddenContent.hides(item) || (ownerHidden && item.artists.isEmpty))
+    }
 
     var body: some View {
+        let current = isCurrent
+        let playing = current && app.engine.isPlaying
+        let hidden = isHidden
         HStack(spacing: 12) {
             if index != nil || !showArtwork {
-                leading.frame(width: 26, alignment: .center)
+                leading(current: current, playing: playing).frame(width: 26, alignment: .center)
             }
             if showArtwork {
                 ZStack {
                     Artwork(url: item.thumbnail, cornerRadius: 4, circle: false,
                             placeholder: item.isArtist ? "person.fill" : "music.note")
-                    if index == nil && (hover || isCurrent) && item.isTrack {
+                    if index == nil && (hover || current) && item.isTrack {
                         Color.black.opacity(0.4).clipShape(RoundedRectangle(cornerRadius: 4))
-                        if isCurrent && app.engine.isPlaying && !hover {
+                        if playing && !hover {
                             EqualizerIcon(color: .white)
                         } else {
-                            Image(systemName: isCurrent && app.engine.isPlaying ? "pause.fill" : "play.fill")
+                            Image(systemName: playing ? "pause.fill" : "play.fill")
                                 .font(.system(size: 12, weight: .bold))
                                 .foregroundStyle(.white)
                         }
@@ -802,37 +873,28 @@ struct TrackRow: View {
 
             HStack(spacing: 5) {
                 Text(item.title)
-                    .font(.system(size: 13, weight: isCurrent ? .semibold : .regular))
-                    .foregroundStyle(isCurrent ? Color.brand : Color.primary)
+                    .font(.system(size: 13, weight: current ? .semibold : .regular))
+                    .foregroundStyle(current ? Color.brand : Color.primary)
                     .lineLimit(1)
                 if item.explicit { ExplicitBadge() }
-                if isHidden {
-                    Image(systemName: "hand.thumbsdown.fill")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
+                if hidden {
+                    DislikedMark()
                         .help(M.t("Beğenmedin: bu liste çalınırken atlanır.", "Disliked: skipped when this list plays."))
-                        .transition(.softReveal)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
+            // Match TrackListHeader: each column must be a direct HStack child.
+            // Wrapping multiple cells in EquatableView collapses them into one.
             if showSecond {
                 Group {
-                    if item.isTrack, let name = leaveOutArtist {
-                        // The artist's own page: the others on the song; a song of their own
-                        // alone keeps their name, so no row is left empty.
-                        let others = item.artists.filter { !TrackListRowsNames.same($0.name, name) }
-                        ArtistByline(artists: others.isEmpty ? item.artists : others,
-                                     fallback: PlayCount.without(item.subtitle), font: .system(size: 13))
-                    } else if item.isTrack {
-                        ArtistByline(artists: item.artists,
-                                     fallback: dated?.count ?? (showPlays ? PlayCount.without(item.subtitle) : item.subtitle),
-                                     font: .system(size: 13))
-                    } else {
+                    if !item.isTrack {
                         Text(item.subtitle.isEmpty ? item.typeLabel : item.subtitle)
                             .font(.system(size: 13))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                    } else {
+                        ArtistByline(artists: text.artists, fallback: text.fallback, font: .system(size: 13))
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -841,7 +903,7 @@ struct TrackRow: View {
             if showAlbum {
                 Group {
                     if let album = item.album {
-                        HoverLink(album.name) { app.openAlbum(album.id) }
+                        TrackAlbumLink(album: album)
                     } else if item.isTrack && item.kind == .video {
                         // A video of no album (a live recording, a DJ set): said so, softly.
                         Text(M.t("Video", "Video"))
@@ -856,7 +918,7 @@ struct TrackRow: View {
             }
 
             if showDate {
-                Text(dated?.date ?? "")
+                Text(text.date)
                     .font(.system(size: 13))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -890,11 +952,12 @@ struct TrackRow: View {
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
+            .accessibilityLabel(M.t("Diğer seçenekler", "More options"))
             .frame(width: 22)
             .opacity(hover ? 1 : 0)
         }
-        .opacity(isHidden && !hover ? 0.45 : 1)
-        .animation(.soft, value: isHidden)
+        .opacity(hidden && !hover ? HiddenFade.opacity : 1)
+        .animation(.soft, value: hidden)
         .padding(.horizontal, 10)
         .frame(height: showArtwork ? d.trackRow : d.trackRowPlain)
         .background(
@@ -908,16 +971,17 @@ struct TrackRow: View {
     }
 
     @ViewBuilder
-    private var leading: some View {
+    private func leading(current: Bool, playing: Bool) -> some View {
         if hover && item.isTrack {
             Button { primaryAction() } label: {
-                Image(systemName: isCurrent && app.engine.isPlaying ? "pause.fill" : "play.fill")
+                Image(systemName: playing ? "pause.fill" : "play.fill")
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(Color.brand)
             }
             .buttonStyle(.plain)
-        } else if isCurrent {
-            EqualizerIcon(animating: app.engine.isPlaying)
+            .accessibilityLabel(playing ? M.t("Duraklat", "Pause") : M.t("Çal", "Play"))
+        } else if current {
+            EqualizerIcon(animating: playing)
         } else if let index {
             Text("\(index)")
                 .font(.system(size: 12).monospacedDigit())
@@ -935,6 +999,15 @@ struct TrackRow: View {
         } else {
             app.play(item, context: context)
         }
+    }
+}
+
+private struct TrackAlbumLink: View {
+    let album: AlbumRef
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        HoverLink(album.name) { app.openAlbum(album.id) }
     }
 }
 
@@ -969,7 +1042,7 @@ struct CategoryTile: View {
     let item: MediaItem
     @Environment(AppModel.self) private var app
     @ViewState var hover = false
-    @ViewState var cover: CategoryCover? = nil
+    @ViewState var artwork: (key: String, cover: CategoryCover)? = nil
     /// The covers stepped aside while a panel moves (AppModel.layoutSettling).
     @ViewState var away = false
     /// Back in place: the hand opens once, then closes to its resting peek.
@@ -981,6 +1054,8 @@ struct CategoryTile: View {
 
     var body: some View {
         let color = Color(hexString: item.color) ?? Palette.color(for: item.title)
+        let key = "\(app.engine.accountEpoch)|\(item.id)|\(item.browseId ?? "")|\(item.params ?? "")"
+        let cover = artwork?.key == key ? artwork?.cover : nil
         GeometryReader { g in
             // Big, and mostly inside the card: the category's face.
             let side = (g.size.height * 0.88).rounded()
@@ -1043,9 +1118,15 @@ struct CategoryTile: View {
         .contentShape(Rectangle())
         .scrollAwareHover($hover, animation: .soft)
         .onTapGesture { app.open(item) }
-        .task(id: item.id) {
-            guard cover == nil else { return }
-            cover = await CategoryCovers.shared.cover(for: item)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(item.title)
+        .accessibilityAddTraits(.isButton)
+        .task(id: key) { [account = app.engine.accountTask] in
+            guard account.isCurrent, cover == nil, let id = item.browseId else { return }
+            if let loaded = await app.engine.categoryArtwork.cover(browseId: id, params: item.params),
+               account.isCurrent {
+                artwork = (key, loaded)
+            }
         }
         // A panel moves: the covers step aside; once the cards are in their new places the
         // covers come back and the hand opens once, then settles.
@@ -1121,8 +1202,8 @@ struct PagedCardGrid: View {
         }
         .background(GeometryReader { g in
             Color.clear
-                .onAppear { width = g.size.width }
-                .onChange(of: g.size.width) { _, w in width = w }
+                .onAppear { if width != g.size.width { width = g.size.width } }
+                .onChange(of: g.size.width) { _, w in if width != w { width = w } }
         })
     }
 
@@ -1133,21 +1214,22 @@ struct PagedCardGrid: View {
             return
         }
         loading = true
-        Task {
+        app.engine.accountTask.start { account in
             // A few pages at most, until the new rows are full or nothing is left.
             for _ in 0..<3 where all.count < needed && canFetch {
-                await fetch()
+                await fetch(account)
+                guard account.isCurrent else { return }
             }
             loading = false
             withAnimation(.soft) { rowsShown = rows }
         }
     }
 
-    private func fetch() async {
+    private func fetch(_ account: AccountTask) async {
         if let link = moreLink, let id = link.browseId, !linkRead {
             linkRead = true
             let target = BrowseTarget(browseId: id, params: link.params, kind: .browse, title: title)
-            if let page = try? await app.page(for: target) {
+            if let page = try? await app.page(for: target), account.isCurrent {
                 extra += page.sections.flatMap(\.items)
                 token = page.sections.compactMap(\.continuation).first
                 tokenTaken = true
@@ -1157,7 +1239,7 @@ struct PagedCardGrid: View {
         let next = tokenTaken ? token : continuation
         tokenTaken = true
         token = nil
-        guard let next, let more = try? await app.engine.more(next) else { return }
+        guard let next, let more = try? await app.engine.more(next), account.isCurrent else { return }
         extra += more.items
         token = more.continuation == next ? nil : more.continuation
     }
@@ -1197,7 +1279,7 @@ struct MoreButton: View {
         }
         .buttonStyle(PressScaleStyle())
         .disabled(loading)
-        .onHover { h in withAnimation(.soft) { hover = h } }
+        .onHover { h in if hover != h { withAnimation(.soft) { hover = h } } }
     }
 }
 
@@ -1211,6 +1293,7 @@ struct CardGrid: View {
     @ViewState var width: CGFloat = 900
     @Environment(AppModel.self) private var app
     @Environment(\.density) private var d
+    @Environment(\.fadesHidden) private var fadesHidden
 
     struct Metrics {
         let perRow: Int
@@ -1230,7 +1313,7 @@ struct CardGrid: View {
 
     var body: some View {
         // What the user said not to recommend leaves at once; the cards after it move up.
-        let hidden = app.hiddenKeys
+        let hidden = fadesHidden ? [] : app.hiddenKeys
         let all = hidden.isEmpty ? items : items.filter { !hidden.contains($0.recommendationKey) }
         let m = Self.metrics(all, width: width, d: d)
         let shown = rows.map { Array(all.prefix(m.perRow * $0)) } ?? all
@@ -1245,8 +1328,8 @@ struct CardGrid: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(GeometryReader { g in
             Color.clear
-                .onAppear { width = g.size.width }
-                .onChange(of: g.size.width) { _, w in width = w }
+                .onAppear { if width != g.size.width { width = g.size.width } }
+                .onChange(of: g.size.width) { _, w in if width != w { width = w } }
         })
     }
 }
