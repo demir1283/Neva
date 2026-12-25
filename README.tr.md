@@ -12,7 +12,7 @@
 <p align="center">
   <img alt="Sürüm 4.0.0" src="https://img.shields.io/badge/s%C3%BCr%C3%BCm-4.0.0-ff2d55">
   <img alt="macOS 14+" src="https://img.shields.io/badge/macOS-14%2B-000000?logo=apple">
-  <img alt="10 dil" src="https://img.shields.io/badge/dil-10-8b3bd6">
+  <a href="#diller"><img alt="10 dil" src="https://img.shields.io/badge/dil-10-8b3bd6"></a>
   <img alt="Swift 5.9" src="https://img.shields.io/badge/Swift-5.9-F05138?logo=swift&logoColor=white">
   <img alt="MIT Lisansı" src="https://img.shields.io/badge/lisans-MIT-3c8dbc">
 </p>
@@ -115,12 +115,35 @@ YouTube Music'in akışı değil. Neva onu YouTube Music geçmişinden, beğendi
 
 **Mac'te**
 - Medya tuşları, Denetim Merkezi, Dock menüsü, klavye kısayolları
-- 10 dil: Türkçe, İngilizce, Almanca, İspanyolca, Fransızca, İtalyanca, Portekizce (Brezilya), Rusça, Japonca, Korece
+- [10 dil](#diller)
 - Uygulama içinden, imzalı güncellemeler
 
 </td>
 </tr>
 </table>
+
+## Diller
+
+Neva on dil konuşur:
+
+<table>
+<tr>
+<td align="center" width="20%"><b>Türkçe</b></td>
+<td align="center" width="20%"><b>English</b><br><sub>İngilizce</sub></td>
+<td align="center" width="20%"><b>Deutsch</b><br><sub>Almanca</sub></td>
+<td align="center" width="20%"><b>Español</b><br><sub>İspanyolca</sub></td>
+<td align="center" width="20%"><b>Français</b><br><sub>Fransızca</sub></td>
+</tr>
+<tr>
+<td align="center" width="20%"><b>Italiano</b><br><sub>İtalyanca</sub></td>
+<td align="center" width="20%"><b>Português (Brasil)</b><br><sub>Portekizce (Brezilya)</sub></td>
+<td align="center" width="20%"><b>Русский</b><br><sub>Rusça</sub></td>
+<td align="center" width="20%"><b>日本語</b><br><sub>Japonca</sub></td>
+<td align="center" width="20%"><b>한국어</b><br><sub>Korece</sub></td>
+</tr>
+</table>
+
+Mac'inin dilini kullanır; o dil bunlardan biri değilse İngilizce açılır. İstersen dili **Ayarlar → Dil**'den kendin de seçebilirsin; seçimin Neva yeniden açılınca geçerli olur. Bu dilleri anadili olarak konuşanların düzeltmelerine açığız.
 
 ## 4.0 ile gelenler
 

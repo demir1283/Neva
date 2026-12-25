@@ -12,7 +12,7 @@
 <p align="center">
   <img alt="Version 4.0.0" src="https://img.shields.io/badge/version-4.0.0-ff2d55">
   <img alt="macOS 14+" src="https://img.shields.io/badge/macOS-14%2B-000000?logo=apple">
-  <img alt="10 languages" src="https://img.shields.io/badge/languages-10-8b3bd6">
+  <a href="#languages"><img alt="10 languages" src="https://img.shields.io/badge/languages-10-8b3bd6"></a>
   <img alt="Swift 5.9" src="https://img.shields.io/badge/Swift-5.9-F05138?logo=swift&logoColor=white">
   <img alt="MIT License" src="https://img.shields.io/badge/license-MIT-3c8dbc">
 </p>
@@ -115,12 +115,35 @@ It isn't YouTube Music's feed. Neva puts it together from your YouTube Music his
 
 **On the Mac**
 - Media keys, Control Center, the Dock menu, keyboard shortcuts
-- 10 languages: English, Turkish, German, Spanish, French, Italian, Portuguese (Brazil), Russian, Japanese, Korean
+- [10 languages](#languages)
 - Signed updates from inside the app
 
 </td>
 </tr>
 </table>
+
+## Languages
+
+Neva speaks ten languages:
+
+<table>
+<tr>
+<td align="center" width="20%"><b>English</b></td>
+<td align="center" width="20%"><b>Türkçe</b><br><sub>Turkish</sub></td>
+<td align="center" width="20%"><b>Deutsch</b><br><sub>German</sub></td>
+<td align="center" width="20%"><b>Español</b><br><sub>Spanish</sub></td>
+<td align="center" width="20%"><b>Français</b><br><sub>French</sub></td>
+</tr>
+<tr>
+<td align="center" width="20%"><b>Italiano</b><br><sub>Italian</sub></td>
+<td align="center" width="20%"><b>Português (Brasil)</b><br><sub>Portuguese (Brazil)</sub></td>
+<td align="center" width="20%"><b>Русский</b><br><sub>Russian</sub></td>
+<td align="center" width="20%"><b>日本語</b><br><sub>Japanese</sub></td>
+<td align="center" width="20%"><b>한국어</b><br><sub>Korean</sub></td>
+</tr>
+</table>
+
+It follows your Mac's language, and speaks English when that isn't one of these. You can also choose one yourself in **Settings → Language**; it applies the next time Neva opens. Corrections from native speakers are welcome.
 
 ## What's new in 4.0
 
