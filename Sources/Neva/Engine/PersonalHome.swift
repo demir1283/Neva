@@ -40,10 +40,10 @@ enum PersonalHome {
 
     /// Builds the page in steps. `onPartial` gets it first as soon as the account's YouTube
     /// Music home has come (with the listening history, the followed artists, what the
-    /// library has read so far, and "Senin için seçildi" if it is ready 2.5 s later), then
-    /// again when the secondary rows (new releases, editors' lists, artist pages, pictures)
-    /// are in; what is returned has everything,
-    /// the bell's notifications and the long sets too. The secondary sources start at once
+    /// library has read so far; "Senin için seçildi" has its place kept until its whole set
+    /// is chosen, and comes next), then again when the secondary rows (new releases, editors'
+    /// lists, artist pages, pictures) are in; what is returned has everything, the bell's
+    /// notifications and the long sets too. The secondary sources start at once
     /// but wait behind the first ones at YouTube (RequestGate's normal line).
     static func build(_ engine: YTMusic, hidden: Set<String>,
                       onPartial: (@MainActor (BrowsePage) -> Void)? = nil) async throws -> BrowsePage {
@@ -51,6 +51,9 @@ enum PersonalHome {
             try await build(engine, hidden: hidden, onPartial: onPartial, jobs: jobs)
         }
     }
+
+    /// How long the showcase waits for its sources on opening, from the start (seconds).
+    private static let picksDeadline: Double = 9
 
     private static func build(_ engine: YTMusic, hidden: Set<String>,
                               onPartial: (@MainActor (BrowsePage) -> Void)?, jobs: HomeBuildTasks) async throws -> BrowsePage {
@@ -75,11 +78,10 @@ enum PersonalHome {
             try? await engine.page(for: .history)
         }
         async let feedTask = secondary { try? await engine.youtubeHome() }
-        // "Senin için seçildi" comes with the first step: its sources go first (new releases;
-        // the stations' pictures).
         let releasesTask = jobs.start { @MainActor in try? await engine.browse("FEmusic_new_releases", params: nil) }
-        async let chartsTask = secondary { try? await engine.globalCharts() }
-        async let uploadsTask = secondary { try? await engine.youtubeSubscriptions() }
+        let chartsTask = jobs.start { @MainActor in await secondary { try? await engine.globalCharts() } }
+        // YouTube's subscriptions feed (the notifications row, and the new releases).
+        let uploadsTask = jobs.start { @MainActor in await secondary { try? await engine.youtubeSubscriptions() } }
         // The bell's list, made alongside the rest (the bell waits for this one, not another).
         async let bellTask = secondary { await Inbox.shared.latest() }
         let editorialTask = jobs.start { @MainActor in await secondary { await HomeSources.editorialPlaylists(engine) } }
@@ -115,38 +117,53 @@ enum PersonalHome {
         var parts = HomeParts(music: music, subs: subsNow,
                               ownerName: HomeAssembly.ownerName(engine.account?.name),
                               seed: seed, playlists: engine.library.playlists)
-        // The picks: new releases and the official playlists on YouTube Music's home. As many
-        // as in the end, so the showcase opens whole: the editors' lists fill it when these
-        // are too few, then the last set. The set it opens with stays (below): it isn't
-        // swapped for another while it is looked at. So the videos of the channels you follow
-        // are waited for here, a moment. The showcase looks for the artists' pictures
-        // itself, card by card.
-        let videosTask = jobs.start { @MainActor in await Inbox.videos(engine, profile: profile).filter(wanted) }
-        let candidatesTask = jobs.start { @MainActor () -> [MediaItem] in
-            // New releases of the artists you follow come first among the picks (the
-            // library's artists, if they come in time for the first step).
-            let pickSubs = await firstSubsTask.value
-            let releases = await releasesTask.value
-            let videos = await videosTask.value(within: 1.5) ?? []
-            @MainActor func made(_ editorial: [MediaItem]) -> [MediaItem] {
-                HomePicks.candidates(music: music, editorial: editorial, releases: releases, notifications: videos,
-                                     subs: pickSubs, context: context)
+        // "Yeni çıkanlar": the latest releases of the artists you follow, the very list the
+        // "Yeni Çıkanlar" page shows first (NewReleases.followed: shared with the bell's,
+        // which asks at the same moment, and kept 15 minutes). For the row and the picks.
+        let followedNewTask = jobs.start { @MainActor in
+            let subs = await subsTask.value, uploads = await uploadsTask.value
+            return await secondary {
+                await NewReleases.followed(engine, epoch: epoch, subs: subs, uploads: uploads?.items ?? [], profile: profile, wanted: wanted)
             }
-            var picks = made([])
-            if picks.count < HomePicks.limit { picks = made(await editorialTask.value(within: 1.5) ?? []) }
-            guard !Task.isCancelled, session == engine.sessionID, epoch == engine.accountEpoch else { return [] }
-            return HomePicks.filled(picks, session: session, wanted: wanted)
         }
-        let openingTask = jobs.start { @MainActor in (picks: await candidatesTask.value, photos: await stationsTask.value) }
-        // A refresh over existing content publishes only the final page.
-        if let onPartial {
-            if let ready = await openingTask.value(within: 2.5) {
-                parts.picks = ready.picks
-                parts.photos.merge(ready.photos) { a, _ in a }
-            } else {
-                parts.picks = await candidatesTask.value(within: 1)
+        let videosTask = jobs.start { @MainActor in await Inbox.videos(engine, profile: profile).filter(wanted) }
+        // The picks: made one way only, from all of their sources (the followed artists' new
+        // releases, their channels' videos, the lists played most now), on opening as on a
+        // refresh. The set the showcase opens with stays (below): it isn't swapped for another
+        // while it is looked at, so it isn't shown before it is the whole one. A source that
+        // takes longer than `picksDeadline` is left out. The showcase looks for the artists'
+        // pictures itself, card by card.
+        @MainActor func pick(within limit: Double?) async -> [MediaItem] {
+            func ready<T: Sendable>(_ task: Task<T, Never>) async -> T? {
+                guard let limit else { return await task.value }
+                let spent = started.duration(to: clock.now) / .seconds(1)
+                return await task.value(within: max(0.05, limit - spent))
             }
-            EngineLog.write("Ana sayfa: vitrin \(parts.picks?.count ?? 0) kartla açılıyor (\(parts.picks?.filter { $0.kind == .video }.count ?? 0) video)")
+            let subs = await ready(subsTask) ?? engine.library.artists
+            let releases = await ready(releasesTask).flatMap { $0 }
+            let videos = await ready(videosTask)
+            let editorial = await ready(editorialTask)
+            let charts = await ready(chartsTask).flatMap { $0 }
+            let followedNew = await ready(followedNewTask)
+            guard !Task.isCancelled, session == engine.sessionID, epoch == engine.accountEpoch else { return [] }
+            let clips = HomePicks.clips(videos ?? [], besides: followedNew ?? [])
+            func count(_ n: Int?) -> String { n.map(String.init) ?? "yetişmedi" }
+            EngineLog.write("Vitrin kaynakları: takip edilenlerden yeni \(count(followedNew?.count)), video \(count(videos.map { _ in clips.count })), "
+                            + "liste \(count(editorial?.count)), dünya listesi \(charts == nil ? "yok" : "var"), yeni çıkanlar \(releases == nil ? "yok" : "var"), "
+                            + "\(EngineLog.ms(since: started))")
+            return HomePicks.candidates(music: music, editorial: editorial ?? [], releases: releases,
+                                        followedNew: followedNew ?? [], notifications: clips,
+                                        charts: charts, subs: subs, context: context)
+        }
+        let picksTask = onPartial == nil ? nil : jobs.start { @MainActor in
+            HomePicks.filled(await pick(within: Self.picksDeadline), session: session, wanted: wanted)
+        }
+        // A refresh over existing content publishes only the final page.
+        var firstPage: BrowsePage?
+        if let onPartial {
+            if let ready = await stationsTask.value(within: 2.5) { parts.photos.merge(ready) { a, _ in a } }
+            // Already there when the sources are kept from before.
+            parts.picks = await picksTask?.value(within: 0.3)
             parts.subs = await firstSubsTask.value
             // The stations stay the ones it opens with, too.
             if !context.needsChartStations(parts.subs) { parts.stationSubs = parts.subs }
@@ -154,6 +171,7 @@ enum PersonalHome {
             try check()
             if let first = HomeAssembly.assemble(parts, using: HomeAssembly.basis(parts, context: context)) {
                 EngineLog.write("Ana sayfa: 1. aşama \(EngineLog.ms(since: started)), \(first.sections.count) satır")
+                firstPage = first
                 onPartial(first)
             }
         }
@@ -182,15 +200,6 @@ enum PersonalHome {
             return try? await engine.browse("FEmusic_charts", params: nil)
         }
         async let newPhotosTask = engine.channelPhotos(newIds, retry: false)
-        // YouTube's subscriptions feed (the notifications row, and the new releases).
-        let uploads = await uploadsTask
-        try check()
-        // "Yeni çıkanlar": the latest releases of the artists you follow, the very list the
-        // "Yeni Çıkanlar" page shows first (NewReleases.followed: shared with the bell's,
-        // which asks at the same moment, and kept 15 minutes).
-        async let followedNewTask = secondary {
-            await NewReleases.followed(engine, epoch: epoch, subs: subs, uploads: uploads?.items ?? [], profile: profile, wanted: wanted)
-        }
         await libraryTask
         try check()
         parts.playlists = engine.library.playlists
@@ -205,18 +214,25 @@ enum PersonalHome {
             await HomeSources.longSets(engine, seeds: setSeeds, queries: setQueries)
         }
 
+        // The showcase, as soon as its set is chosen: the rest of the second step goes on.
+        if let onPartial, let picksTask, parts.picks == nil {
+            let picks = await picksTask.value
+            await ScrollActivity.pause()
+            try check()
+            parts.picks = picks
+            EngineLog.write("Ana sayfa: vitrin \(picks.count) kartla açılıyor (\(picks.filter { $0.kind == .video }.count) video), \(EngineLog.ms(since: started))")
+            if let page = firstPage.flatMap({ HomePicks.placed(picks, in: $0) }) { onPartial(page) }
+        }
+
         parts.feed = await feedTask
-        parts.charts = await chartsTask
+        parts.charts = await chartsTask.value
         parts.localCharts = await localChartsTask
         parts.editorial = await editorialTask.value
         parts.artistPages = Dictionary(zip(pageIds, await artistPagesTask), uniquingKeysWith: { a, _ in a })
         parts.savedSongs = (await savedTask).flatMap { $0.sections.flatMap(\.items) }.filter { $0.isTrack && wanted($0) }
-        parts.followedNew = await followedNewTask
+        parts.followedNew = await followedNewTask.value
         parts.photos.merge(await newPhotosTask) { a, _ in a }
-        // The second step keeps the first step's picks (or gets them now, if they missed it).
-        parts.picks = await candidatesTask.value
         try check()
-        let releases = await releasesTask.value
 
         // Known now that the charts are in: the mixes' artists (their covers become the
         // artist's square picture, like YouTube Music's own artist mixes), and the stations
@@ -234,15 +250,12 @@ enum PersonalHome {
         }
 
         // Last: "Senin için bildirimler" (what the bell lists, newest first), "Senin için
-        // seçildi" where nothing was shown yet (a refresh behind the page: followed artists'
-        // new releases, general releases, trending playlists and videos), and the long sets.
+        // seçildi" where nothing was shown yet (a refresh behind the page), and the long sets.
         let bell = await bellTask
         await ScrollActivity.pause()
         try check()
         async let notesTask = secondary { await HomeNotifications.notificationRow(engine, bell) }
-        let finalCandidates = HomePicks.candidates(music: music, editorial: parts.editorial, releases: releases,
-                                                   followedNew: parts.followedNew, notifications: bell,
-                                                   charts: parts.charts, subs: subs, context: context)
+        let finalCandidates = await pick(within: nil)
         // The picks already on screen stay as they are; these only fill what is missing. A
         // source that didn't answer leaves no gap either way.
         let opened = onPartial == nil ? [] : parts.picks ?? []

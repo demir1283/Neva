@@ -201,6 +201,8 @@ struct Shelf: Codable, Identifiable {
     let more: MoreLink?
     var continuation: String?
     let top: MediaItem?
+    /// The home page's picks are still being chosen: their place is kept (PicksRow).
+    var pending: Bool? = nil
 
     var hasTracks: Bool { items.contains { $0.isTrack } }
 }

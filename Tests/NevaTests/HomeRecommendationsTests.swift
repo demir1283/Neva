@@ -276,6 +276,34 @@ final class HomeRecommendationsTests: XCTestCase {
         XCTAssertEqual(HomePicks.turned([], at: 0, to: new, without: []), new)
     }
 
+    func testPicksGoIntoTheirKeptPlace() {
+        let stations = (0..<4).map { item("Station \($0)", kind: .artistRadio) }
+        func home(pending: Bool?) -> BrowsePage {
+            BrowsePage(header: nil, chips: [], sections: [
+                Shelf(id: "home-picks", title: "", strapline: nil, layout: .picks, items: stations,
+                      more: nil, continuation: nil, top: nil, pending: pending),
+            ], continuation: nil)
+        }
+        let picks = (0..<3).map { item("Pick \($0)", kind: .album) }
+        let waiting = home(pending: true)
+        let placed = HomePicks.placed(picks, in: waiting)
+        XCTAssertEqual(placed?.sections.first?.items, picks + stations)
+        XCTAssertNil(placed?.sections.first?.pending)
+        // None found: the place goes too, and the page counts as another one.
+        let none = HomePicks.placed([], in: waiting)
+        XCTAssertEqual(none?.sections.first?.items, stations)
+        XCTAssertNotEqual(none?.sections.first?.contentKey, waiting.sections.first?.contentKey)
+        XCTAssertNil(HomePicks.placed(picks, in: home(pending: nil)))
+    }
+
+    func testAReleasesOwnVideoIsNotPickedBesideIt() {
+        var release = item("Sunrise", kind: .album), clip = item("Artist - Sunrise", kind: .video), other = item("Sunrise", kind: .video)
+        release.artists = [ArtistRef(name: "Artist", id: "UCa")]
+        clip.artists = release.artists
+        other.artists = [ArtistRef(name: "Someone", id: "UCb")]
+        XCTAssertEqual(HomePicks.clips([clip, other], besides: [release]), [other])
+    }
+
     func testTheShowcaseIsFilledToItsNumber() {
         let all = (0..<30).map { item("P\($0)") }
         HomePicks.keep(Array(all.prefix(20)), session: 7)

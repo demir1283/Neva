@@ -132,10 +132,21 @@ struct PicksRow: View {
         let picks = section.items.filter { $0.kind != .artistRadio }
         let stations = section.items.filter { $0.kind == .artistRadio }
         HStack(alignment: .top, spacing: d.v(22, 32)) {
-            if !picks.isEmpty {
+            if !picks.isEmpty || section.pending == true {
                 VStack(alignment: .leading, spacing: d.v(8, 10)) {
                     SectionTitle(title: M.t("Senin için seçildi", "Picked for you"), subtitle: nil)
-                    PickShowcase(picks: picks)
+                    ZStack(alignment: .topLeading) {
+                        if picks.isEmpty {
+                            // Its place, still, until the whole set is chosen.
+                            RoundedRectangle(cornerRadius: ShowcaseSlide.radius, style: .continuous)
+                                .fill(Color.primary.opacity(0.06))
+                                .frame(width: PickDeckSize.card(d.card).width, height: PickDeckSize.card(d.card).height)
+                                .accessibilityHidden(true)
+                                .transition(.opacity)
+                        } else {
+                            PickShowcase(picks: picks).transition(.opacity)
+                        }
+                    }
                 }
                 .frame(width: PickDeckSize.card(d.card).width, alignment: .leading)
             }

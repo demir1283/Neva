@@ -16,8 +16,8 @@ struct HomeParts {
     var seed: UInt64 = 0
     /// The library's playlists (their songs, and the kinds of music their titles name).
     var playlists: [MediaItem] = []
-    /// "Senin için seçildi": decided once per build (HomePicks.load), then kept from step to
-    /// step; nil: not decided yet (the picks row has the stations alone).
+    /// "Senin için seçildi": decided once per build (HomePicks.candidates), then kept from
+    /// step to step; nil: not decided yet (the row keeps their place beside the stations).
     var picks: [MediaItem]? = nil
     var feed: YouTubeFeed? = nil
     /// YouTube Music's history ("Son çalınanlar").
@@ -223,13 +223,14 @@ enum HomeAssembly {
         }
 
         // 2. One pick at a time + stations, right under the tiles. The picks as decided
-        // (HomePicks.load). Keep showcase picks independent of `used` so notifications,
+        // (HomePicks.candidates). Keep showcase picks independent of `used` so notifications,
         // new releases and popular playlists below aren't thinned out.
         let picks = HomeMixing.unique(parts.picks ?? [], limit: HomePicks.limit)
         if !picks.isEmpty || stations.count >= fewestStations {
             page.append(Shelf(id: "home-picks", title: M.t("Tavsiye edilen istasyonlar", "Recommended stations"),
                               strapline: nil, layout: .picks,
-                              items: picks + (stations.count >= fewestStations ? stations : []), more: nil, continuation: nil, top: nil))
+                              items: picks + (stations.count >= fewestStations ? stations : []), more: nil, continuation: nil, top: nil,
+                              pending: parts.picks == nil ? true : nil))
         }
 
         // Notifications: under the picks, newest first.

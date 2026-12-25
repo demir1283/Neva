@@ -93,6 +93,26 @@ enum HomePicks {
         return url.replacingOccurrences(of: #"=w\d+-h\d+"#, with: "=w1280-h720", options: .regularExpression)
     }
 
+    /// `page` with the picks in the place kept for them; nil when it kept none.
+    static func placed(_ picks: [MediaItem], in page: BrowsePage) -> BrowsePage? {
+        guard let at = page.sections.firstIndex(where: { $0.layout == .picks && $0.pending == true }) else { return nil }
+        var page = page
+        page.sections[at].items = HomeMixing.unique(picks, limit: limit) + page.sections[at].items
+        page.sections[at].pending = nil
+        return page
+    }
+
+    /// The followed channels' uploads, without those that are a release's own video: the
+    /// release is among the picks itself.
+    static func clips(_ videos: [MediaItem], besides releases: [MediaItem]) -> [MediaItem] {
+        videos.filter { v in
+            guard let channel = v.artists.first?.id else { return true }
+            return !releases.contains { r in
+                r.artists.contains { $0.id == channel } && HomeContentRules.sameTitle(r.title, v.title)
+            }
+        }
+    }
+
     /// Blended showcase picks (~20 cards): notification videos, new singles/albums (from
     /// followed artists and new releases), and local + global trending playlists.
     static func candidates(music: BrowsePage, editorial: [MediaItem], releases: BrowsePage?,

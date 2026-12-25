@@ -237,6 +237,7 @@ extension Shelf {
         h.combine(more)
         h.combine(continuation != nil)
         h.combine(top != nil)
+        h.combine(pending == true)
         if let top { top.hashContent(into: &h) }
         for item in items { item.hashContent(into: &h) }
         return String(h.finalize())

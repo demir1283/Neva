@@ -1680,6 +1680,7 @@ final class ProgressiveHomeTests: XCTestCase {
         parts.picks = picks
         let row = try await assembleHome(parts)?.sections.first { $0.id == "home-picks" }
         XCTAssertEqual(row?.items.map(\.uid), picks.map(\.uid))
+        XCTAssertNil(row?.pending)
     }
 
     func testLaterStepsAddRowsAndKeepTheFirstOnesInOrder() async throws {
